@@ -32,7 +32,6 @@ const RULES = [
   { field: 'captureFullHotkey', action: 'capture' },
   { field: 'captureEnabled', action: 'capture' },
   { field: 'ballOpacity', action: 'ball-opacity' },
-  { prefix: 'meeting', action: 'meeting' },
   { field: 'clipSenseEnabled', action: 'clip-sense' },
   { field: 'clipSenseRules', action: 'clip-sense' },
   { field: 'petEnabled', action: 'pet' },

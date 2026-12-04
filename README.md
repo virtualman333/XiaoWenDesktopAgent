@@ -275,7 +275,7 @@ npm run dev:electron
 
 ## Agent 能力说明（v1.1 新增）
 
-开启 Agent 模式（标题栏扳手图标或设置页）后，小问可以用 19 个内置工具直接操作电脑：
+开启 Agent 模式（标题栏扳手图标或设置页）后，小问可以用 17 个内置工具直接操作电脑：
 
 | 类别 | 工具 |
 |---|---|
@@ -618,7 +618,7 @@ description: 整理每日工作日报时使用
 │   │       ├── index.js    # IPC 统一注册
 │   │       ├── store.js    # 人格 / 记忆 / 会话 / MCP / 工具设置存储
 │   │       ├── agent.js    # Agent 循环（function calling + 工具确认）
-│   │       ├── tools.js    # 19 个内置工具
+│   │       ├── tools.js    # 17 个内置工具
 │   │       ├── mcp.js      # MCP 客户端（stdio / http）
 │   │       ├── skills.js   # SKILL.md 技能系统
 │   │       ├── tts.js      # 语音合成三方案
@@ -687,7 +687,7 @@ npm run version:bump 1.9.0
 #    再补 CHANGELOG.md，跑测试
 npm test                       # 全量白盒单测，纯 Node，跑完约 12 秒
 # 也可以单跑（下面这些都已经在 npm test 里）：
-#            test:context / test:hotkey / test:reload / test:config / test:meeting /
+#            test:context / test:hotkey / test:reload / test:config /
 #            test:entry / test:clip / test:memory / test:session / test:schedule /
 #            test:schedule-event / test:proactive / test:orch / test:llm / test:pet /
 #            test:screen-probe / test:tray / test:wake / test:tools / test:capture / test:updater / test:packed-deps

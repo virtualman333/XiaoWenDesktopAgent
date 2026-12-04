@@ -321,7 +321,7 @@ section('9. ★ 设置界面会写的键，DEFAULT_CONFIG 必须都有');
   //      id 列表都会被挡掉，不需要手抄一份豁免名单。）
   const htmlSrc = fs.readFileSync(path.join(ROOT, 'src/renderer/panel.html'), 'utf-8');
   const isElId = (s) => htmlSrc.includes(`id="${s}"`);
-  ok(isElId('mtEnabled') && isElId('wEnabled'), '从 panel.html 能认出元素 id（解析面自证）');
+  ok(isElId('wEnabled') && isElId('schEnabled'), '从 panel.html 能认出元素 id（解析面自证）');
 
   const pairs = [...panelSrc.matchAll(/\[\s*'([A-Za-z][\w-]*)'\s*,\s*'([a-z][\w]*)'\s*[,\]]/g)];
   const tableKeys = [];
@@ -331,8 +331,8 @@ section('9. ★ 设置界面会写的键，DEFAULT_CONFIG 必须都有');
     tableKeys.push(b);
   }
   ok(tableKeys.length >= 10, '配置键表解析出足够的项', `只解析到 ${tableKeys.length} 个`);
-  ok(tableKeys.includes('meetingEnabled') && tableKeys.includes('meetingCaptureMic'),
-    '解析面没退化（认得出「元素 id → 配置键」那两张会议表）', tableKeys.join(', '));
+  ok(tableKeys.includes('watchEnabled') && tableKeys.includes('watchQuakeMinMag'),
+    '解析面没退化（认得出「元素 id → 配置键」那些开关表）', tableKeys.join(', '));
   eq([...new Set(tableKeys.filter((k) => !defaultKeys.includes(k)))], [],
     '★ 表格里登记的配置键都在 DEFAULT_CONFIG 里');
 

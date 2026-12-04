@@ -342,19 +342,6 @@ contextBridge.exposeInMainWorld('xw', {
     return () => ipcRenderer.removeListener('proactive:msg', h);
   },
 
-  // ================= 会议纪要 =================
-  meetingStatus: () => ipcRenderer.invoke('meeting:status'),
-  meetingStart: (meta) => ipcRenderer.invoke('meeting:start', meta || {}),
-  meetingStop: () => ipcRenderer.invoke('meeting:stop'),
-  meetingList: () => ipcRenderer.invoke('meeting:list'),
-  meetingGet: (id) => ipcRenderer.invoke('meeting:get', id),
-  meetingRemove: (id) => ipcRenderer.invoke('meeting:remove', id),
-  meetingSearch: (kw, limit) => ipcRenderer.invoke('meeting:search', kw, limit),
-  meetingOpen: (id) => ipcRenderer.invoke('meeting:open', id),
-  meetingFolder: () => ipcRenderer.invoke('meeting:folder'),
-  meetingDetectNow: () => ipcRenderer.invoke('meeting:detect-now'),
-  meetingSnapshotText: () => ipcRenderer.invoke('meeting:snapshot-text'),
-
   // 剪贴板感知：主进程认出一段「值得问」的复制内容后，把正文交给面板
   onClipAsk: (cb) => {
     const h = (_e, p) => cb(p);
@@ -371,28 +358,5 @@ contextBridge.exposeInMainWorld('xw', {
   // **文本**，是否合法仍走 clipRulesParse，是否启用由用户点「保存规则」决定 ——
   // 写配置的路径始终只有 setConfig 一条。
   clipRulesExport: (text) => ipcRenderer.invoke('clip:rules-export', text),
-  clipRulesImport: () => ipcRenderer.invoke('clip:rules-import'),
-
-  // 会议状态变化（检测到 / 开始记录 / 已生成纪要 / 丢弃）
-  onMeetingEvent: (cb) => {
-    const h = (_e, p) => cb(p);
-    ipcRenderer.on('meeting:event', h);
-    return () => ipcRenderer.removeListener('meeting:event', h);
-  },
-  // 录制中的实时转写
-  onMeetingLive: (cb) => {
-    const h = (_e, p) => cb(p);
-    ipcRenderer.on('meeting:live', h);
-    return () => ipcRenderer.removeListener('meeting:live', h);
-  },
-
-  // ---- 会议记录窗口（隐藏页）专用 ----
-  onMinutesCmd: (cb) => {
-    const h = (_e, p) => cb(p);
-    ipcRenderer.on('minutes:cmd', h);
-    return () => ipcRenderer.removeListener('minutes:cmd', h);
-  },
-  minutesAck: (payload) => ipcRenderer.send('minutes:ack', payload || {}),
-  minutesChunk: (payload) => ipcRenderer.send('minutes:chunk', payload || {}),
-  minutesVoice: (payload) => ipcRenderer.send('minutes:voice', payload || {})
+  clipRulesImport: () => ipcRenderer.invoke('clip:rules-import')
 });

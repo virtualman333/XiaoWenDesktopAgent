@@ -103,7 +103,7 @@ section('3. 表里的字段名与 DEFAULT_CONFIG 对齐');
   eq(hotkeyKeys.filter((k) => !tableFields().includes(k)), [], '每个快捷键类配置项都在重载表里');
   eq(hotkeyFields().slice().sort(), hotkeyKeys.slice().sort(), '两张名单互为镜像');
 
-  // (c) 前缀规则不能是死的：meeting 前缀下必须真有配置项
+  // (c) 前缀规则不能是死的：任何 prefix 规则下都必须真有配置项
   for (const rule of RULES.filter((r) => r.prefix)) {
     const hit = configKeys.filter((k) => k.startsWith(rule.prefix));
     ok(hit.length > 0, `前缀规则「${rule.prefix}」下有真实的配置项`, '一个都没有，规则是死的');
@@ -122,15 +122,14 @@ section('4. 去重与顺序');
   eq(both, ['pet', 'entry'], '宠物重载排在入口分工前面');
   ok(both.indexOf('pet') < both.indexOf('entry'), 'pet 必须先于 entry');
 
-  eq(planReloads({ meetingEnabled: false, meetingPollSec: 9 }, {}),
-    ['meeting'], 'meeting 前缀一族合并成一个动作');
+  // 会议自动记录已在 v1.16.0 移除，meeting 前缀规则一并从表里删掉
 
   // 顺序必须和表一致（表里有位置，才谈得上「顺序不能随意调」）
   const order = RULES.map((r) => r.action);
   const uniq = order.filter((a, i) => order.indexOf(a) === i);
-  eq(planReloads({ hotkey: 'a', ballEnabled: false, petEnabled: false, meetingPollSec: 1 },
-    { hotkey: 'b', ballEnabled: true, petEnabled: true, meetingPollSec: 3 }),
-    ['hotkeys', 'meeting', 'pet', 'entry'], '多个动作按表里的顺序返回');
+  eq(planReloads({ hotkey: 'a', ballEnabled: false, petEnabled: false },
+    { hotkey: 'b', ballEnabled: true, petEnabled: true }),
+    ['hotkeys', 'pet', 'entry'], '多个动作按表里的顺序返回');
   ok(uniq.length > 0, '表里有动作定义');
 }
 

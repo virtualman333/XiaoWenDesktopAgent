@@ -4,6 +4,43 @@
 
 ---
 
+## [1.16.0] - 2026-12-04
+
+### 为什么值得做
+
+**「正在记录…」卡死了，主人拍板：这个功能整个砍掉。**
+
+会议自动记录（自动检测开会/通话 → 采系统声音转文字 → 出纪要）这次实测出
+严重的误报卡死：面板上「正在记录…」常驻不退，而此时注册表里没有任何应用
+占着麦克风、进程里也没有任何会议类窗口 —— 检测器把「不在开会」判成了
+「一直在开会」。这类误报的根子（麦克风注册表残留记录 / 窗口标题关键词碰撞 /
+迟滞参数失灵）修起来是 无底洞，而功能本身的日常价值撑不起这个维护成本：
+误报的代价（后台常驻抓屏录音、抢语音识别通道、面板横幅卡死）远大于收益。
+
+主人原话：「直接干掉这个功能吧。」
+
+### 怎么变（连根拔，不留死代码）
+
+- 删除模块：`src/main/meeting.js`（检测 + 录制编排 + 全部 meeting:* / minutes:* IPC）、
+  `src/main/jarvis/meeting-detect.js`、`src/main/jarvis/minutes.js`、
+  `src/renderer/minutes.html`、`src/renderer/js/minutes-recorder.js`。
+- 删除接线：main.js 的加载 / 配置重载分支 / asr:start 的录制互斥守卫 / will-quit 落盘、
+  preload 的 20 个桥接 API、配置重载表的 meeting 前缀规则、DEFAULT_CONFIG 的 14 个
+  meeting* 配置键、vite 与打包清单里的 minutes.html。
+- 删除界面：面板输入框上方的「正在记录…」实时条、设置页「会议纪要」整节、
+  纪要列表 / 搜索 / 全文展开、命令面板的 4 个会议动作、播报卡片的开始/停止动作。
+- 删除 Agent 工具：`meeting_minutes`、`meeting_record`（内置工具 19 → 17）。
+- 用户数据不动：`userData/minutes/` 里已有的历史纪要文件原样保留，手动还能看。
+
+### 测试
+
+- 删除 `_meeting_test.mjs`（242 项）与 `_meeting_live_probe.mjs`，从 `test:all`、
+  README 单跑清单摘除；`_config_reload_test` / `_config_load_test` 的 meeting
+  判据换成存活的开关表；README 工具数 19 → 17。
+- 其余全套回归通过；渲染层构建产物 5 页 → 4 页（panel / ball / pet / capture）。
+
+---
+
 ## [1.15.2] - 2026-12-04
 
 ### 为什么值得做

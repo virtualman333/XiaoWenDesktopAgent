@@ -13,35 +13,31 @@ import { builtinModules } from 'module';
 /**
  * 必须出现在 asar 里的运行期资源（相对 app 根目录）。
  *
- * ⚠ 这 5 个 `dist/*.html` 是**构建产物**：`vite.config.mjs` 的 `rollupOptions.input`
- * 声明了五个页面，主进程五个都真的加载 —— `panel.html` ← main.js、
- * `ball.html` ← main.js 的悬浮球、`pet.html` ← pet.js、`capture.html` ← capture.js、
- * `minutes.html` ← meeting.js。它们**必须进 asar**，所以写在这里；但它们**不该被要求
+ * ⚠ 这 4 个 `dist/*.html` 是**构建产物**：`vite.config.mjs` 的 `rollupOptions.input`
+ * 声明了四个页面，主进程四个都真的加载 —— `panel.html` ← main.js、
+ * `ball.html` ← main.js 的悬浮球、`pet.html` ← pet.js、`capture.html` ← capture.js。
+ * 它们**必须进 asar**，所以写在这里；但它们**不该被要求
  * 「此刻就在磁盘上」**——干净检出（CI）里 dist/ 还不存在。判「它会不会产出」要看本源，
  * 见 `rendererBuildProducts()` 与 `isArtifactPath()`。
  *
- * 此前这里只登记了 panel / minutes：另外三个页面**漏打包也不会被任何检查发现**，
+ * 此前这里只登记了 panel / minutes：另外几个页面**漏打包也不会被任何检查发现**，
  * 而症状照旧是「装完之后才发现某个窗口打不开」——与本文件开头那次托盘图标事故同形。
  * 2026-09-20 由 `_packed_deps_test.mjs` 第 10 节的反向对账（vite 会产出什么 ⇄ 清单登记了什么）抓出。
+ * （minutes.html 已随会议自动记录功能在 v1.16.0 一并移除。）
  */
 export const REQUIRED = [
   'src/main/main.js',
   'src/main/preload.js',
   'src/main/tray-icon.js',
-  'src/main/meeting.js',
   // 桌面入口分工规则（main.js require 它算「球该不该显示」）
   'src/main/entry.js',
-  'src/main/jarvis/meeting-detect.js',
-  'src/main/jarvis/minutes.js',
   'src/assets/tray.ico',
   'src/assets/tray.png',
-  // 五个窗口页面：主进程逐个 loadRenderer / loadPage，少一个就是一个打不开的窗口
+  // 窗口页面：主进程逐个 loadRenderer / loadPage，少一个就是一个打不开的窗口
   'dist/panel.html',
   'dist/ball.html',
   'dist/pet.html',
   'dist/capture.html',
-  // 会议记录的隐藏采集页：新加的窗口页面，漏打包就会「检测到会议但录不了」
-  'dist/minutes.html',
   'package.json'
 ];
 
