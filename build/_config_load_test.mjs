@@ -266,7 +266,9 @@ section('9. ★ 设置界面会写的键，DEFAULT_CONFIG 必须都有');
   const mainSrc = fs.readFileSync(path.join(ROOT, 'src/main/main.js'), 'utf-8');
   const start = mainSrc.indexOf('const DEFAULT_CONFIG = {');
   ok(start > 0, '能定位 DEFAULT_CONFIG');
-  const lines = mainSrc.slice(start).split('\n');
+  // 剥掉行尾 \r：Windows 上 autocrlf 检出是 CRLF，而 JS 正则的 `.` 不匹配 \r、
+  // 无 /m 的 `$` 也不认 \r —— 不剥的话本机一跑就红（CI 的 LF 检出看不出来）
+  const lines = mainSrc.slice(start).split('\n').map((l) => l.replace(/\r$/, ''));
   const defaultKeys = [];
   // 键有两种来源：行首的对象字面量 `key:`，以及 `...someModule.DEFAULTS,` 这种展开。
   // **展开必须跟着解** —— 否则「把默认值收敛到唯一来源」这个改动本身会让下面那条

@@ -12,6 +12,7 @@
 const { app, BrowserWindow, ipcMain, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const screenProbe = require('./screen-probe');
 
 const PET_W = 240;
 const PET_H_MIN = 80;
@@ -363,7 +364,8 @@ function diag() {
     expectedHeight: petHeight(),
     opacity: petWin.getOpacity(),
     alwaysOnTop: top,
-    onScreen
+    onScreen,
+    pixel: lastPixelProbe
   };
 }
 
@@ -413,6 +415,55 @@ let fixIneffective = false;   // 纠正过但 setSize 被系统忽略 —— 记
  */
 let invisibleStreak = 0;
 
+// ---------- 像素级自检 ----------
+// 上面所有检查都建立在「isVisible() 说真话」的前提上。但透明 + 软件渲染的窗口
+// 还有一种坏法：WS_VISIBLE 置着、尺寸位置全对、渲染进程活着，屏幕上却没有它的
+// 任何像素（本机 2026-12-04 实测：宠物和悬浮球同时中招，看门狗日志全绿）。
+// 这种状态只有抓屏比对才看得出来 —— 交给 screen-probe 的两帧差分。
+const PIXEL_CHECK_COOLDOWN = 90 * 1000;  // 像素自检最短间隔（两帧抓屏有点成本，别每分钟都来）
+let petWatcher = null;
+let lastPixelProbe = null;  // 给 diag() 看的最近一次探测结果
+
+function ensurePetWatcher() {
+  if (petWatcher) return petWatcher;
+  petWatcher = screenProbe.createWatcher({
+    tag: 'pet',
+    getWindow: () => petWin,
+    probe: screenProbe.windowProbe(() => petWin),
+    repairs: [
+      // 第 1 刀最轻：藏起来再亮出来，多数「表面僵死」这一下就能救回来
+      async () => {
+        if (!petWin || petWin.isDestroyed()) return false;
+        try { petWin.hide(); } catch (e) { /* ignore */ }
+        setTimeout(() => revealPet('像素自检·软恢复'), 250);
+        return true;
+      },
+      // 第 2 刀才动手术：整个重建（表面真坏了只有重建治得好）
+      async () => hardRecover('像素自检连续两次屏幕上找不到')
+    ],
+    cooldownMs: PIXEL_CHECK_COOLDOWN
+  });
+  return petWatcher;
+}
+
+/** 像素自检入口：selfCheck 里基础检查全绿后触发，异步不阻塞看门狗 */
+function pixelSelfCheck() {
+  // 主人关了宠物就别折腾；窗口还在加载的探测内部会自己跳过
+  if (cfg().petEnabled === false) return Promise.resolve({ ran: false, note: 'disabled' });
+  return ensurePetWatcher().tick().then((r) => {
+    lastPixelProbe = { at: Date.now(), ...r };
+    if (r.ran && r.onScreen === false) {
+      log(`像素自检：屏幕上找不到宠物（diff=${r.diff}）→ ${r.repair != null ? `执行修复#${r.repair}` : '观察'}`);
+    }
+    return r;
+  }).catch((e) => {
+    lastPixelProbe = { at: Date.now(), onScreen: null, note: 'watcher-error' };
+    log('像素自检失败: ' + ((e && e.message) || e));
+    return { ran: false, note: 'error' };
+  });
+}
+
+
 function selfCheck() {
   if (!petWin || petWin.isDestroyed()) {
     // 窗口整个没了（被系统回收 / 渲染进程崩了），直接重建
@@ -443,6 +494,9 @@ function selfCheck() {
 
   // 在屏幕上但可能被别的置顶窗口压住 —— 无从探测，只能周期性重夺
   tickTop();
+
+  // API 层全绿也不代表真在屏上（透明窗口表面会僵死）—— 像素级复核兜底
+  try { pixelSelfCheck(); } catch (e) { /* ignore */ }
 
   if (fixIneffective) return { ok: true, fixed: '', diag: d };
 
@@ -788,6 +842,7 @@ module.exports = {
   trimSize,
   resize,
   reposition,
+  pixelSelfCheck,
   petSay,
   petAct,
   isVisible,

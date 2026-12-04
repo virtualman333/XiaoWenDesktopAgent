@@ -11,6 +11,7 @@ const jstore = require('./jarvis/store');
 const promptLib = require('./jarvis/prompt');
 // 桌面宠物（QQ 企鹅式互动宠物）
 const pet = require('./pet');
+const screenProbe = require('./screen-probe');
 // 截图（全屏 / 框选）与自动更新
 const capture = require('./capture');
 const updater = require('./updater');
@@ -765,6 +766,29 @@ function loadRenderer(win, file, hash = '') {
 // 图标必须放在 src/ 下随包发布，且每一档都要校验 isEmpty()，否则
 // new Tray(空图) 不会报错，但托盘上什么都看不见 —— 静默失败。
 const trayIcon = require('./tray-icon');
+
+// ---------- 悬浮球像素自检 ----------
+// 球和宠物是同一种透明窗口，会得同一种「表面僵死」病（API 全绿、屏幕无像素）。
+// 球没有「软恢复」的必要（窗口本来就小、建造成本低），失守一次直接重建。
+let ballWatcher = null;
+function ballPixelWatch() {
+  if (!ballWatcher) {
+    ballWatcher = screenProbe.createWatcher({
+      tag: 'ball',
+      getWindow: () => ballWin,
+      probe: screenProbe.windowProbe(() => ballWin),
+      repairs: [async () => {
+        // 重建前先断开旧引用，createBallWindow 才会真的建新的
+        try { if (ballWin && !ballWin.isDestroyed()) ballWin.destroy(); } catch (e) { /* ignore */ }
+        ballWin = null;
+        createBallWindow();
+        return true;
+      }],
+      cooldownMs: 90 * 1000
+    });
+  }
+  return ballWatcher.tick();
+}
 
 // 记录实际用的图标来源，方便自检与设置页展示
 let trayIconInfo = { source: '(未加载)', empty: true, size: null, warned: false };
@@ -2549,6 +2573,16 @@ function bootstrapApp() {
           ballWin.show();
           logLine('watchdog', '已强制显示悬浮球窗口');
         }
+      } else {
+        // API 全绿也不代表真在屏上：透明窗口表面会僵死（2026-12-04 实测
+        // 悬浮球和宠物同时「可见却没像素」）。像素级复核交给 screen-probe。
+        try {
+          ballPixelWatch().then((r) => {
+            if (r && r.ran && r.onScreen === false) {
+              logLine('watchdog', `像素自检：屏幕上找不到悬浮球（diff=${r.diff}）→ 执行修复#${r.repair != null ? r.repair : '?'}`);
+            }
+          }).catch(() => {});
+        } catch (e) { /* ignore */ }
       }
 
       // ---- 宠物 ----

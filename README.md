@@ -690,8 +690,11 @@ npm test                       # 全量白盒单测，纯 Node，跑完约 12 �
 #            test:context / test:hotkey / test:reload / test:config / test:meeting /
 #            test:entry / test:clip / test:memory / test:session / test:schedule /
 #            test:schedule-event / test:proactive / test:orch / test:llm / test:pet /
-#            test:tray / test:wake / test:tools / test:capture / test:updater / test:packed-deps
-# 另外还有个需要真实桌面的（不在默认流程里）：test:pet-top
+#            test:screen-probe / test:tray / test:wake / test:tools / test:capture / test:updater / test:packed-deps
+# 另外还有两个需要真实桌面的（不在默认流程里）：
+#   test:pet-top     宠物置顶重夺的白盒验证
+#   （像素自检冒烟） node build/_run-electron.mjs build/_pixel_smoke.js
+#                    在真机上建真宠物窗口，验证 desktopCapturer 探测链路
 #
 # 配置相关的两条（都进 npm test）：
 #   test:reload   配置热更新「改了什么要重载什么」的判据
