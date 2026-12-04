@@ -459,6 +459,12 @@ async function send(textOverride) {
   setStatus('思考中…');
   const useAgent = cfg.agentEnabled !== false;
   setStatus(useAgent ? 'Agent 工作中…' : '思考中…');
+  // 推理模型会先吐几十秒思维链才出正文。以前这段时间状态栏一动不动，
+  // 再撞上按总时长掐断的超时，看上去就是「请求自己中断」。
+  const onThinking = (info) => {
+    const n = (info && info.chars) || 0;
+    if (n) setStatus(`小问正在思考…（思维链 ${n} 字）`);
+  };
 
   try {
     if (useAgent) {
@@ -466,7 +472,8 @@ async function send(textOverride) {
         messages: payload,
         sessionId: session && session.id,
         onDelta: (_d, acc) => { full = acc; renderStreaming(currentAiNode, acc); scrollToBottom(); },
-        onTool: (p) => renderToolCard(p)
+        onTool: (p) => renderToolCard(p),
+        onThinking
       });
     } else {
       full = await streamChat({
@@ -474,7 +481,8 @@ async function send(textOverride) {
         // （= 设置页「人格与记忆」）。这里手拼过一条 cfg.systemPrompt，
         // 而那个键在设置页里没有入口，等于把用户填的人设整个丢掉。
         messages: payload,
-        onDelta: (_d, acc) => { full = acc; renderStreaming(currentAiNode, acc); scrollToBottom(); }
+        onDelta: (_d, acc) => { full = acc; renderStreaming(currentAiNode, acc); scrollToBottom(); },
+        onThinking
       });
     }
   } catch (err) {
@@ -492,7 +500,8 @@ async function send(textOverride) {
         full = await streamChat({
           // 同上：system 由主进程拼，这里只送对话内容
           messages: payload,
-          onDelta: (_d, acc) => { full = acc; renderStreaming(currentAiNode, acc); scrollToBottom(); }
+          onDelta: (_d, acc) => { full = acc; renderStreaming(currentAiNode, acc); scrollToBottom(); },
+          onThinking
         });
       } catch (e2) { err = e2; full = ''; }
       streaming = false;

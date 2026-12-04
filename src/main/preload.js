@@ -84,6 +84,12 @@ contextBridge.exposeInMainWorld('xw', {
     ipcRenderer.on('chat:delta', handler);
     return () => ipcRenderer.removeListener('chat:delta', handler);
   },
+  // 推理模型的思维链进度（不是正文，面板只用来显示「还在思考」）
+  onThinking: (cb) => {
+    const handler = (_e, info) => cb(info);
+    ipcRenderer.on('chat:thinking', handler);
+    return () => ipcRenderer.removeListener('chat:thinking', handler);
+  },
 
   // ---- 语音识别（阿里云百炼 paraformer-realtime） ----
   // 渲染进程只负责「采集 PCM 音频」和「展示识别文本」，

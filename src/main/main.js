@@ -1482,6 +1482,7 @@ ipcMain.handle('chat:stream', async (event, { messages } = {}) => {
     const reader = res.body.getReader();
     const decoder = new TextDecoder('utf-8');
     let buffer = '';
+    const thinking = { chars: 0, sent: 0 };
 
     while (true) {
       const { done, value } = await reader.read();
@@ -1497,9 +1498,12 @@ ipcMain.handle('chat:stream', async (event, { messages } = {}) => {
         if (!payload || payload === '[DONE]') continue;
         try {
           const json = JSON.parse(payload);
-          const delta = json?.choices?.[0]?.delta?.content
-            || json?.choices?.[0]?.message?.content
-            || '';
+          const d = json?.choices?.[0]?.delta || {};
+          // 推理模型（hy4 等）先吐几十秒 reasoning_content 才吐正文：
+          // 思维链不进正文，但要把「还在思考」的进度推给面板，别让主人以为断了
+          const reasoning = d.reasoning_content ?? d.reasoning ?? '';
+          if (reasoning) llm.noteThinking(thinking, reasoning, sender);
+          const delta = d.content || json?.choices?.[0]?.message?.content || '';
           if (delta) {
             full += delta;
             if (!sender.isDestroyed()) sender.send('chat:delta', delta);
@@ -1550,7 +1554,9 @@ ipcMain.handle('chat:test', async (_e, { baseUrl: rawBase, model: rawModel, apiK
     apiKey: key,
     model,
     messages: [{ role: 'user', content: '你好' }],
-    timeoutMs: 30000
+    // 现在是「空闲 90 秒」超时：推理模型会先吐几十秒思维链才出正文，
+    // 按总时长 30 秒掐的话「测试连接」永远显示已中断
+    timeoutMs: 90000
   });
   if (!r.ok) return { ok: false, error: r.error || '连接失败，请检查接口地址与 Key' };
   return { ok: true, text: r.text || '' };

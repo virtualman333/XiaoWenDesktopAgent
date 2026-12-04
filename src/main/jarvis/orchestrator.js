@@ -22,7 +22,7 @@ const nextId = (p) => `${p || 'id'}_${(++seq).toString(36)}_${Math.random().toSt
 
 /** 一次「想清楚就行」的短调用：不外显，给主管和子代理内部用。
  *  同样走流式（见 ../llm.js 的说明），只是过程不显示给主人。 */
-async function quickChat({ cfg, system, user, temperature = 0.2, timeoutMs = 60000, signal }) {
+async function quickChat({ cfg, system, user, temperature = 0.2, timeoutMs = 90000, signal }) {
   const r = await llm.collectChat({
     baseUrl: cfg.apiBaseUrl,
     apiKey: cfg.apiKey,
@@ -231,7 +231,7 @@ class Orchestrator {
     let answer = '';
     try {
       answer = await quickChat({
-        cfg: this.cfg, system: sys, user, temperature: 0.2, timeoutMs: 45000, signal: this.controller.signal
+        cfg: this.cfg, system: sys, user, temperature: 0.2, timeoutMs: 90000, signal: this.controller.signal
       });
     } catch (e) {
       answer = '';
@@ -320,7 +320,7 @@ class Orchestrator {
 
     try {
       const raw = await quickChat({
-        cfg: this.cfg, system: sys, user, temperature: 0, timeoutMs: 45000, signal: this.controller.signal
+        cfg: this.cfg, system: sys, user, temperature: 0, timeoutMs: 90000, signal: this.controller.signal
       });
       const j = parseJson(raw);
       if (j && typeof j.pass === 'boolean') return { pass: !!j.pass, reason: String(j.reason || '') };

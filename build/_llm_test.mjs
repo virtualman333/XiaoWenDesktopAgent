@@ -58,6 +58,7 @@ check('对话出口默认 stream: true', /stream:\s*true/.test(llmSrc), true);
 
 // ---------------- 2. 起假服务端，跑真实请求 ----------------
 const seen = [];
+const hanging = [];   // 故意不结束的响应，收尾时 destroy，别把 server.close 挂住
 const server = http.createServer((req, res) => {
   let body = '';
   req.on('data', (c) => { body += c; });
@@ -103,6 +104,40 @@ const server = http.createServer((req, res) => {
       }
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       res.end('data: {"choices":[{"delta":{"content":"v1通了"}}]}\n\ndata: [DONE]\n\n');
+      return;
+    }
+    if (model === 'thinking') {
+      // 复现 hy4-flash：先吐 8 片 reasoning_content（每片 40ms），才吐正文。
+      // 整个请求 ~360ms，比调用方给的 120ms「空闲上限」长得多 ——
+      // 旧的总时长语义会在第 3 片就把自己 abort 掉。
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      let n = 0;
+      const tick = () => {
+        if (n++ < 8) {
+          res.write('data: {"choices":[{"delta":{"content":"","reasoning_content":"想"}}]}\n\n');
+          setTimeout(tick, 40);
+        } else {
+          res.write('data: {"choices":[{"delta":{"content":"正文"}}]}\n\n');
+          res.write('data: [DONE]\n\n');
+          res.end();
+        }
+      };
+      setTimeout(tick, 40);
+      return;
+    }
+    if (model === 'stalled') {
+      // 吐一片就彻底静默：应该由「空闲超时」收掉
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write('data: {"choices":[{"delta":{"content":"","reasoning_content":"开始"}}]}\n\n');
+      hanging.push(res);
+      return;
+    }
+    if (model === 'heartbeat') {
+      // 只发心跳不结束：空闲超时永远不触发，得靠总时长上限兜底
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      const t = setInterval(() => { try { res.write(': ping\n\n'); } catch (e) { /* ignore */ } }, 20);
+      res.on('close', () => clearInterval(t));
+      hanging.push(res);
       return;
     }
     if (model === 'slow') return;                           // 不响应，测超时
@@ -155,9 +190,67 @@ const r5 = await llm.collectChat({
   messages: [{ role: 'user', content: 'hi' }]
 });
 check('超时会返回失败而不是卡死', r5.ok, false);
+check('不回响应头 → idle 超时', r5.timedOut, 'idle');
+check('★ 超时不许伪装成「用户已停止」', [!!r5.aborted, /超时/.test(r5.error || '')], [false, true]);
 
 const r6 = await llm.collectChat({ baseUrl: base, model: 'sse', messages: [] });
 check('缺 Key 直接报错', [r6.ok, /API Key/.test(r6.error || '')], [false, true]);
+
+console.log('\n推理模型 / 超时语义（hy4 先吐几十秒思维链，再吐正文）：');
+{
+  let reasoning = '';
+  const rt = await llm.collectChat({
+    baseUrl: base, apiKey: 'k', model: 'thinking',
+    messages: [{ role: 'user', content: 'hi' }],
+    timeoutMs: 120,        // 空闲上限；整个请求约 360ms
+    maxDurationMs: 0,      // 关掉总上限，单测只验「空闲」这一层
+    onReasoning: (d) => { reasoning += d; }
+  });
+  check('★ 持续吐思维链不算超时（旧的总时长语义必在这里红）', [rt.ok, rt.text], [true, '正文']);
+  check('★ 思维链不混进正文', /想/.test(rt.text || ''), false);
+  check('思维链回调收到内容', reasoning.length > 0, true);
+
+  const rs = await llm.collectChat({
+    baseUrl: base, apiKey: 'k', model: 'stalled',
+    timeoutMs: 120, maxDurationMs: 0,
+    messages: [{ role: 'user', content: 'hi' }]
+  });
+  check('真静默 → 空闲超时收掉', [rs.ok, rs.timedOut], [false, 'idle']);
+  check('静默超时也不是「已停止」', !!rs.aborted, false);
+
+  const rh = await llm.collectChat({
+    baseUrl: base, apiKey: 'k', model: 'heartbeat',
+    timeoutMs: 100, maxDurationMs: 250,
+    messages: [{ role: 'user', content: 'hi' }]
+  });
+  check('只发心跳不结束 → 总时长上限兜底', [rh.ok, rh.timedOut], [false, 'total']);
+
+  const stopCtrl = new AbortController();
+  const ru = await llm.collectChat({
+    baseUrl: base, apiKey: 'k', model: 'thinking',
+    timeoutMs: 0, maxDurationMs: 0,
+    signal: stopCtrl.signal,
+    onReasoning: () => { stopCtrl.abort(); },
+    messages: [{ role: 'user', content: 'hi' }]
+  });
+  check('用户主动停止 → aborted，不是 timedOut',
+    [ru.ok, !!ru.aborted, !!ru.timedOut], [false, true, false]);
+}
+
+console.log('\n思维链进度推送（每 200 字一档，不许刷 IPC 洪水）：');
+{
+  const sent = [];
+  const sender = { isDestroyed: () => false, send: (_c, p) => sent.push(p) };
+  const state = { chars: 0, sent: 0 };
+  llm.noteThinking(state, 'a'.repeat(150), sender);
+  check('不足 200 字不推', sent.length, 0);
+  llm.noteThinking(state, 'b'.repeat(60), sender);
+  check('累计满 200 字推一次', [sent.length, sent[0]], [1, { chars: 210 }]);
+  llm.noteThinking(state, 'c'.repeat(50), sender);
+  check('没到下一档不重复推', sent.length, 1);
+  llm.noteThinking(state, null, null);
+  check('sender 为空不炸', state.chars, 260);
+}
 
 console.log('\n地址规整（/v1 必须保留：tokenlink 等网关只有带版本段的路径）：');
 check('去尾部斜杠', llm.normalizeBaseUrl('https://a.com/v1/'), 'https://a.com/v1');
@@ -281,10 +374,22 @@ const panelCode = strip('src/renderer/js/panel.js');
 check('★ 渲染层不再读 cfg.systemPrompt', /cfg\.systemPrompt/.test(panelCode), false);
 check("★ 渲染层不再自己拼 system 消息", /role:\s*['"]system['"]/.test(panelCode), false);
 
+// ---- 结构锁：思维链必须在三条解析路径上都活着 ----
+// 只要有一条路径忘了认 reasoning_content，那个模式下的界面就会重新变成
+// 「转圈几十秒 + 到点自己中断」。
+const llmCode2 = strip('src/main/llm.js');
+check('★ llm 出口按空闲续命（不是一次性掐总时长）', /touch\(\)/.test(llmCode2), true);
+check('★ llm 出口认 reasoning_content', /reasoning_content/.test(llmCode2), true);
+check('★ 普通对话路径认 reasoning_content', /reasoning_content/.test(mainCode), true);
+check('★ Agent 路径认 reasoning_content', /reasoning_content/.test(agentCode), true);
+check('★ preload 暴露 onThinking', /onThinking/.test(strip('src/main/preload.js')), true);
+check('★ 面板接了思维链进度', /onThinking/.test(panelCode), true);
+
 // 剥注释器自己也要出声 —— 否则上面四条会对着注释报绿
 check('剥注释器在 panel.js 上没残留（判定面自证）',
   residueErrors(fs.readFileSync(path.join(ROOT, 'src/renderer/js/panel.js'), 'utf8'), panelCode), []);
 
+hanging.forEach((r) => { try { r.destroy(); } catch (e) { /* ignore */ } });
 server.close();
 console.log('');
 console.log(`对话出口：通过 ${pass} / ${pass + fail}`);

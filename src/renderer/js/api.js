@@ -13,16 +13,19 @@
  * @param {Array}  opts.messages [{role, content}]
  * @param {AbortSignal} [opts.signal]  目前仅用于界面层取消（主进程会自然收尾）
  * @param {(delta:string, full:string)=>void} opts.onDelta
+ * @param {(info:{chars:number})=>void} [opts.onThinking]  推理模型的思维链进度
  * @returns {Promise<string>} 完整回答
  */
-export async function streamChat({ messages, onDelta }) {
+export async function streamChat({ messages, onDelta, onThinking }) {
   let full = '';
-  let failed = null;
 
   // 逐片接收主进程推送的分片
   const off = window.xw.onChatDelta((delta) => {
     full += delta;
     onDelta && onDelta(delta, full);
+  });
+  const offThinking = window.xw.onThinking && window.xw.onThinking((info) => {
+    onThinking && onThinking(info);
   });
 
   try {
@@ -38,6 +41,7 @@ export async function streamChat({ messages, onDelta }) {
     return full;
   } finally {
     off && off();
+    offThinking && offThinking();
   }
 }
 
@@ -45,7 +49,7 @@ export async function streamChat({ messages, onDelta }) {
  * Agent 模式对话（模型可自主调用工具）
  * 与普通流式的区别：额外通过 onTool 回调把工具调用过程推给界面展示。
  */
-export async function streamAgent({ messages, sessionId, onDelta, onTool }) {
+export async function streamAgent({ messages, sessionId, onDelta, onTool, onThinking }) {
   let full = '';
 
   const offD = window.xw.onChatDelta((delta) => {
@@ -53,6 +57,9 @@ export async function streamAgent({ messages, sessionId, onDelta, onTool }) {
     onDelta && onDelta(delta, full);
   });
   const offT = window.xw.onAgentTool((p) => onTool && onTool(p));
+  const offThinking = window.xw.onThinking && window.xw.onThinking((info) => {
+    onThinking && onThinking(info);
+  });
 
   try {
     const res = await window.xw.agentRun({ messages, sessionId });
@@ -67,6 +74,7 @@ export async function streamAgent({ messages, sessionId, onDelta, onTool }) {
   } finally {
     offD && offD();
     offT && offT();
+    offThinking && offThinking();
   }
 }
 

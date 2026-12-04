@@ -113,6 +113,7 @@ async function chatOnce({ baseUrl, apiKey, model, messages, toolDefs, sender, si
   let buffer = '';
   let text = '';
   const toolCalls = [];
+  const thinking = { chars: 0, sent: 0 };
 
   while (true) {
     const { done, value } = await reader.read();
@@ -130,6 +131,11 @@ async function chatOnce({ baseUrl, apiKey, model, messages, toolDefs, sender, si
       const choice = json && json.choices && json.choices[0];
       if (!choice) continue;
       const delta = choice.delta || {};
+      // 推理模型的思维链阶段：不进正文，但主对话要能看见进度
+      const reasoning = delta.reasoning_content ?? delta.reasoning ?? '';
+      if (reasoning && !quiet) {
+        require('../llm').noteThinking(thinking, reasoning, sender);
+      }
       if (delta.content) {
         text += delta.content;
         // quiet：子代理 / 主管内部的中间调用，不要把碎片文本刷到主人的面板上
@@ -444,7 +450,7 @@ function summarizeLater({ cfg, sessionId, priorSummary, stats }) {
       messages: [{ role: 'user', content: prompt }],
       temperature: 0.2,
       maxTokens: 1200,
-      timeoutMs: 45000
+      timeoutMs: 90000
     }).then((r) => {
       if (r && r.ok && r.text && r.text.trim()) {
         store.setSessionSummary(sessionId, r.text.trim());
