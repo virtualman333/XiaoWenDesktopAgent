@@ -1,0 +1,15 @@
+{
+  "//": "主进程 TS 编译：原地输出同名 .js（绝不设 outDir —— main.js 等 6 处用 __dirname 定位 preload/dist/图标，换目录全断）。allowJs:false 避免 TS5055「输出会覆盖输入」。strict 起步关掉，阶段 3 完成后再逐项开 strictNullChecks。",
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "CommonJS",
+    "moduleResolution": "node",
+    "allowJs": false,
+    "strict": false,
+    "noEmitOnError": true,
+    "skipLibCheck": true,
+    "sourceMap": false,
+    "types": ["node", "electron"]
+  },
+  "include": ["src/main/**/*.ts"]
+}

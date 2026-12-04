@@ -324,18 +324,32 @@ function startSystemRecognition({ lang }) {
   recognizing = true;
 }
 
+/**
+ * 系统识别收尾：与云端路径的 handleAsrEnd 同口径，把累计文本交回调用方。
+ * abortRecognition（用户取消）会把 mode 置为 stopping，此时不回传 ——
+ * 否则取消后 onEnd 里还会把半截文本当指令发出去。
+ */
+function finish() {
+  const cancelled = mode === 'stopping';
+  mode = 'idle';
+  if (!cancelled) {
+    const t = (finalText || '').trim();
+    onEndCb && onEndCb(t);
+  }
+}
+
 // ---------------- 对外接口 ----------------
 
 /**
  * 开始语音识别
- * @param {object} cb
- * @param {(text:string, isFinal:boolean)=>void} cb.onResult
- * @param {(err:string)=>void} cb.onError
- * @param {(finalText:string)=>void} cb.onEnd
- * @param {(level:number)=>void} [cb.onLevel]  音量 0~1，用于界面动效
- * @param {string} [lang]
- * @param {'dashscope'|'system'} [provider]
- * @param {number} [silenceMs] 静音多久后自动结束
+ * @param {object} [opts]
+ * @param {(text:string, isFinal:boolean)=>void} [opts.onResult]
+ * @param {(err:string)=>void} [opts.onError]
+ * @param {(finalText:string)=>void} [opts.onEnd]
+ * @param {(level:number)=>void} [opts.onLevel]  音量 0~1，用于界面动效
+ * @param {string} [opts.lang]
+ * @param {'dashscope'|'system'} [opts.provider]
+ * @param {number} [opts.silenceMs] 静音多久后自动结束
  */
 export async function startRecognition({
   onResult, onError, onEnd, onLevel,
@@ -505,6 +519,14 @@ export function pickDefaultVoice(preferName) {
 
 /**
  * 朗读文本
+ * @param {string} text
+ * @param {object} [opts]
+ * @param {number} [opts.rate]
+ * @param {number} [opts.volume]
+ * @param {string} [opts.voiceName]
+ * @param {()=>void} [opts.onStart]
+ * @param {()=>void} [opts.onEnd]
+ * @param {(err:string)=>void} [opts.onError]
  */
 export function speak(text, { rate = 1, volume = 1, voiceName = '', onStart, onEnd, onError } = {}) {
   if (!('speechSynthesis' in window)) {

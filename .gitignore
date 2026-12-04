@@ -40,3 +40,9 @@ config.json
 vite.config.mjs.timestamp-*.mjs
 build/_*.tmp
 src/renderer/js/_pet_tmp.mjs
+
+# ---- TS 编译产物（主进程原地编译：src/main/*.ts → src/main/*.js）----
+# 已迁移模块的 .js 是构建产物，不入库；源文件是同名 .ts。
+# 注意：这个模式只对「已迁移（有同名 .ts）」的模块生效 —— 没迁的 .js 仍被 git 跟踪。
+src/main/**/*.js
+src/main/jarvis/**/*.js

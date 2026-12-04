@@ -464,7 +464,7 @@ function updateStats() {
   $('barMood').style.width = state.mood + '%';
   $('barHunger').style.width = state.hunger + '%';
   $('barExp').style.width = Math.min(100, (state.exp / (state.level * 100)) * 100) + '%';
-  $('lvNum').textContent = state.level;
+  $('lvNum').textContent = String(state.level);
 }
 
 function save() {

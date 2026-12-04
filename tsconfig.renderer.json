@@ -1,0 +1,17 @@
+{
+  "//": "渲染层只检查不输出（noEmit）：保持 .js 扩展名 + JSDoc 加类型（阶段 4）。测试脚本直接 import 渲染层 .js 路径，改扩展名就得引入 tsx/ts-node，成本远大于收益。产物结构由 vite 保证，与 tsc 无关。",
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "allowJs": true,
+    "checkJs": true,
+    "strict": false,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "lib": ["ES2022", "DOM", "DOM.Iterable"]
+  },
+  "include": ["src/renderer/js/**/*.js", "src/renderer/js/**/*.d.ts"],
+  "//exclude": "panel.js 暂缓到阶段 4：2800 行存量代码、数百个隐式 any，先排除让 typecheck 阶段 0 就能落地当验收门槛，之后再逐段加类型收回来。",
+  "exclude": ["src/renderer/js/panel.js"]
+}

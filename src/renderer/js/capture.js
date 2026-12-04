@@ -7,7 +7,7 @@
 (function () {
   const $ = (id) => document.getElementById(id);
 
-  const bg = $('bg');
+  const bg = /** @type {HTMLCanvasElement} */ ($('bg'));
   const sel = $('sel');
   const tip = $('sizeTip');
   const hint = $('hint');
