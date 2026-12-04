@@ -10,9 +10,33 @@
  * 另：个别服务商忽略 stream 参数、直接返回整包 JSON，这里也兼容。
  */
 
-/** 去掉末尾斜杠与多余的 /v1（界面提示里写不写 /v1 都能用） */
+/**
+ * 规范接口地址：去首尾空白、末尾斜杠、多余的 /chat/completions（用户直接粘了
+ * 完整端点），没有协议头的补上 https://。
+ *
+ * **必须保留 /v1**：OpenAI 约定 base_url 里带版本段（https://api.openai.com/v1），
+ * tokenlink 这类内网网关只有 /openapi/v1/chat/completions 这一条路由 —— 以前
+ * 把 /v1 剥掉再拼裸路径，这种网关无论怎么填都是 404 page not found
+ * （2026-12-04 实测，详见 CHANGELOG 1.15.2）。
+ */
 function normalizeBaseUrl(base) {
-  return String(base || '').trim().replace(/\/+$/, '').replace(/\/v1$/, '');
+  let u = String(base || '').trim().replace(/\/+$/, '');
+  u = u.replace(/\/chat\/completions$/, '');
+  if (u && !/^https?:\/\//i.test(u)) u = 'https://' + u;
+  return u;
+}
+
+/**
+ * chat/completions 的候选地址，按优先级排序。
+ *
+ * base 末尾已经带版本段（/v1、/api/v1 这类）→ 只试 base + /chat/completions；
+ * 没带 → 先按用户填的原样试，404 再补 /v1 重试一次（「写不写 /v1 都能用」
+ * 这句承诺由重试兑现，而不是靠猜用户的心思把地址改掉）。
+ */
+function chatUrls(root) {
+  const list = [root + '/chat/completions'];
+  if (!/\/v\d+$/.test(root)) list.push(root + '/v1/chat/completions');
+  return list;
 }
 
 /**
@@ -55,18 +79,39 @@ async function collectChat({
   };
   if (typeof maxTokens === 'number' && maxTokens > 0) body.max_tokens = maxTokens;
 
+  // 候选地址逐个试：404（page not found = 路由不存在，不是鉴权/参数问题）
+  // 才换下一个；其余状态码都是服务端的真实答复，直接交给后面处理。
+  const urls = chatUrls(root);
+  const fetchInit = {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream, application/json',
+      Authorization: `Bearer ${apiKey}`
+    },
+    body: JSON.stringify(body),
+    signal: ctrl.signal
+  };
+  let res = null;
   try {
-    const res = await fetch(root + '/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'text/event-stream, application/json',
-        Authorization: `Bearer ${apiKey}`
-      },
-      body: JSON.stringify(body),
-      signal: ctrl.signal
-    });
+    for (let i = 0; i < urls.length; i++) {
+      const r = await fetch(urls[i], fetchInit);
+      if (r.status === 404 && i < urls.length - 1) {
+        try { if (r.body && typeof r.body.cancel === 'function') await r.body.cancel(); } catch (e) { /* ignore */ }
+        continue;
+      }
+      res = r;
+      break;
+    }
+  } catch (e) {
+    const m = String((e && e.message) || e);
+    if (e && (e.name === 'AbortError' || /aborted/i.test(m))) {
+      return { ok: false, aborted: true, error: '已中断' };
+    }
+    return { ok: false, error: m + netHint(m) };
+  }
 
+  try {
     if (!res.ok) {
       const raw = await res.text().catch(() => '');
       return { ok: false, status: res.status, error: friendlyHttp(res.status, res.statusText, raw), raw };
@@ -159,4 +204,4 @@ function friendlyHttp(status, statusText, raw) {
   return head + tail + hint;
 }
 
-module.exports = { collectChat, normalizeBaseUrl, friendlyHttp };
+module.exports = { collectChat, normalizeBaseUrl, chatUrls, friendlyHttp };

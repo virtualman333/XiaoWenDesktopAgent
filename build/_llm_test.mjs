@@ -95,6 +95,16 @@ const server = http.createServer((req, res) => {
       }));
       return;
     }
+    if (model === 'v1only') {                               // 复现 tokenlink：只有 /v1 路径
+      if (!/\/v1\/chat\/completions$/.test(req.url)) {
+        res.writeHead(404, { 'Content-Type': 'text/plain' });
+        res.end('404 page not found');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.end('data: {"choices":[{"delta":{"content":"v1通了"}}]}\n\ndata: [DONE]\n\n');
+      return;
+    }
     if (model === 'slow') return;                           // 不响应，测超时
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     res.end('data: [DONE]\n\n');
@@ -149,11 +159,43 @@ check('超时会返回失败而不是卡死', r5.ok, false);
 const r6 = await llm.collectChat({ baseUrl: base, model: 'sse', messages: [] });
 check('缺 Key 直接报错', [r6.ok, /API Key/.test(r6.error || '')], [false, true]);
 
-console.log('\n地址规整：');
-check('去尾部斜杠', llm.normalizeBaseUrl('https://a.com/v1/'), 'https://a.com');
-check('去 /v1', llm.normalizeBaseUrl('https://a.com/v1'), 'https://a.com');
+console.log('\n地址规整（/v1 必须保留：tokenlink 等网关只有带版本段的路径）：');
+check('去尾部斜杠', llm.normalizeBaseUrl('https://a.com/v1/'), 'https://a.com/v1');
+check('保留 /v1', llm.normalizeBaseUrl('https://a.com/v1'), 'https://a.com/v1');
+check('保留多级路径+版本段', llm.normalizeBaseUrl('https://tokenlink.woa.com/openapi/v1'), 'https://tokenlink.woa.com/openapi/v1');
+check('粘贴完整端点剥回 base', llm.normalizeBaseUrl('https://a.com/v1/chat/completions'), 'https://a.com/v1');
+check('无协议头补 https://', llm.normalizeBaseUrl('a.com/v1'), 'https://a.com/v1');
 check('保留路径', llm.normalizeBaseUrl(' https://a.com/api '), 'https://a.com/api');
 check('空值安全', llm.normalizeBaseUrl(undefined), '');
+
+console.log('\n候选地址（404 自动补 /v1 重试）：');
+check('base 带版本段 → 只有一个候选，不做多余请求',
+  llm.chatUrls('https://tokenlink.woa.com/openapi/v1'),
+  ['https://tokenlink.woa.com/openapi/v1/chat/completions']);
+check('base 不带版本段 → 原样优先、补 /v1 兜底',
+  llm.chatUrls('https://api.deepseek.com'),
+  ['https://api.deepseek.com/chat/completions', 'https://api.deepseek.com/v1/chat/completions']);
+
+console.log('\n404 重试（tokenlink 场景：只有 /v1/chat/completions 存在）：');
+{
+  const ra = await llm.collectChat({
+    baseUrl: base, apiKey: 'k', model: 'v1only',
+    messages: [{ role: 'user', content: 'hi' }]
+  });
+  check('base 不带 /v1 → 404 后补 /v1 重试成功', [ra.ok, ra.text], [true, 'v1通了']);
+
+  const rb = await llm.collectChat({
+    baseUrl: base + '/v1', apiKey: 'k', model: 'v1only',
+    messages: [{ role: 'user', content: 'hi' }]
+  });
+  check('base 带 /v1 → 一次命中', [rb.ok, rb.text], [true, 'v1通了']);
+
+  const rc = await llm.collectChat({
+    baseUrl: base, apiKey: 'k', model: 'err',
+    messages: [{ role: 'user', content: 'hi' }]
+  });
+  check('非 404 的错误不重试（400 原样透出）', [rc.ok, /400/.test(rc.error || '')], [false, true]);
+}
 
 // ---------------- 3. ★ 人设的唯一来源 ----------------
 // 这一段钉的是一条用户能一路走到黑的路径：

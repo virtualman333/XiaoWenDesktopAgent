@@ -1283,11 +1283,7 @@ function resolveKeyPatch(patchValue, currentValue) {
 // 返回值统一为 { ok, text?, error? }，避免 IPC 抛异常时丢细节。
 
 function normalizeBaseUrl(base) {
-  let u = String(base || '').trim().replace(/\/+$/, '');
-  // 用户可能直接粘了完整端点
-  u = u.replace(/\/chat\/completions$/, '');
-  if (u && !/^https?:\/\//i.test(u)) u = 'https://' + u;
-  return u;
+  return llm.normalizeBaseUrl(base);
 }
 
 // 把接口返回的错误体转成人能看懂的一句话
@@ -1465,20 +1461,32 @@ ipcMain.handle('chat:stream', async (event, { messages } = {}) => {
   }
 
   try {
-    const res = await fetch(baseUrl + '/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`
-      },
-      body: JSON.stringify({
-        model,
-        messages: finalMessages,
-        stream: true,
-        temperature: 0.7
-      }),
-      signal: controller.signal
-    });
+    // 与 llm.collectChat 同一套候选地址：base 末尾带版本段就用原样，
+    // 没带则 404 后自动补 /v1 重试（tokenlink 这类网关只认 /v1 路径）
+    const urls = llm.chatUrls(baseUrl);
+    let res = null;
+    for (let i = 0; i < urls.length; i++) {
+      const r = await fetch(urls[i], {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`
+        },
+        body: JSON.stringify({
+          model,
+          messages: finalMessages,
+          stream: true,
+          temperature: 0.7
+        }),
+        signal: controller.signal
+      });
+      if (r.status === 404 && i < urls.length - 1) {
+        try { if (r.body && typeof r.body.cancel === 'function') await r.body.cancel(); } catch (e) { /* ignore */ }
+        continue;
+      }
+      res = r;
+      break;
+    }
 
     if (!res.ok || !res.body) {
       const raw = await res.text().catch(() => '');

@@ -53,7 +53,8 @@ const SKILL_TOOL = {
 };
 
 function normalizeBaseUrl(base) {
-  return String(base || '').trim().replace(/\/+$/, '').replace(/\/v1$/, '');
+  // 与 llm.normalizeBaseUrl 同一份规则（保留 /v1，tokenlink 这类网关只认带版本段的路径）
+  return require('../llm').normalizeBaseUrl(base);
 }
 
 const ROLE_MAP = { ai: 'assistant' };
@@ -81,12 +82,23 @@ async function chatOnce({ baseUrl, apiKey, model, messages, toolDefs, sender, si
     body.tool_choice = 'auto';
   }
 
-  const res = await fetch(baseUrl + '/chat/completions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify(body),
-    signal
-  });
+  // 与 llm.collectChat 同一套候选地址：base 带版本段用原样，没带则 404 后补 /v1 重试
+  const urls = require('../llm').chatUrls(baseUrl);
+  let res = null;
+  for (let i = 0; i < urls.length; i++) {
+    const r = await fetch(urls[i], {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify(body),
+      signal
+    });
+    if (r.status === 404 && i < urls.length - 1) {
+      try { if (r.body && typeof r.body.cancel === 'function') await r.body.cancel(); } catch (e) { /* ignore */ }
+      continue;
+    }
+    res = r;
+    break;
+  }
 
   if (!res.ok || !res.body) {
     const raw = await res.text().catch(() => '');

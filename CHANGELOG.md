@@ -4,6 +4,62 @@
 
 ---
 
+## [1.15.2] - 2026-12-04
+
+### 为什么值得做
+
+**tokenlink（腾讯内网 AI 网关）怎么填都是「连接失败：HTTP 404 page not found」。**
+
+2026-12-04 实测两层原因：
+
+1. **URL 被改坏（App 的 bug）**：`llm.normalizeBaseUrl` 会把用户填的末尾 `/v1`
+   剥掉再拼裸 `/chat/completions`。于是 `https://tokenlink.woa.com/openapi/v1`
+   被削成 `https://tokenlink.woa.com/openapi`，实际请求打在
+   `/openapi/chat/completions` 上 —— 那条路由不存在，Go 默认回
+   `404 page not found`。而真正存在的路由 `/openapi/v1/chat/completions`
+   从未被请求过。这个 bug 的波及面不止 tokenlink：设置向导里内置的
+   通义千问 / Kimi / OpenAI 预设的 base 全都以 `/v1` 结尾，走「测试连接 /
+   Agent / 子代理」路径时同样必 404。更荒诞的是 main.js 里还有第二份
+   `normalizeBaseUrl`，它**不**剥 `/v1` —— 所以普通对话一直能通，
+   只有测试连接在说谎，Agent 一开就瞎。
+2. **模型名大小写（服务端约束）**：tokenlink 的模型 ID 是小写的
+   `hy4-flash`，用户填的 `Hy4-flash` 会得到
+   `403 model_not_allowed: The model 'Hy4-flash' is not authorized for this API key`。
+   用 `/openapi/v1/models` 一查即知：这个 Key 的可用列表是 hy3 / hy4 / hy4-flash。
+
+### 怎么变
+
+- `normalizeBaseUrl` 改为**保留 `/v1`**（OpenAI 官方约定 base_url 里带版本段），
+  并吸收 main.js 那份的完整能力：粘贴完整端点自动剥 `/chat/completions`、
+  无协议头补 `https://`。main.js 与 agent.js 里各自维护的副本全部删掉，
+  三处收敛到 `llm.js` 这一份。
+- 「写不写 `/v1` 都能用」的承诺改由**404 重试**兑现：`chatUrls()` 生成候选地址，
+  base 不带版本段时先按原样请求，遇到 404（路由不存在，不是鉴权/参数问题）
+  自动补 `/v1` 重试一次；其余状态码原样透出，不做多余请求。base 已经带版本段
+  时只有一个候选，行为零变化。
+- 三条发请求的路径（`llm.collectChat` / `main.js` 的 chat:stream /
+  `agent.js` 的 chatOnce）全部换用同一套候选逻辑。
+- 设置页提示补一句「/v1 写不写都能用」。
+
+### 测试
+
+`test:llm` 39 → 45 项：
+
+- 地址规整：`/v1` 必须保留、多级路径 + 版本段（tokenlink 真实地址）、
+  粘贴完整端点、无协议头补 https。
+- `chatUrls`：base 带版本段只有一个候选；不带版本段原样优先、补 `/v1` 兜底。
+- 404 重试（本地假服务端复现 tokenlink 的路由表）：base 不带 `/v1` →
+  404 后补 `/v1` 重试成功；base 带 `/v1` → 一次命中；非 404（400）不重试、原样透出。
+
+### 服务端事实（排查时实测，留档）
+
+- `POST /openapi/v1/chat/completions` → 路由存在（缺 model 时回 400 missing_model）
+- `POST /openapi/chat/completions` → `404 page not found`（用户一直命中的就是它）
+- `GET /openapi/v1/models` → 按当前 Key 列出 hy3 / hy4 / hy4-flash
+- 模型 ID 大小写敏感：`Hy4-flash` → `403 model_not_allowed`
+
+---
+
 ## [1.15.1] - 2026-12-04
 
 ### 为什么值得做
