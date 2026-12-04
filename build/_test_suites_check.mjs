@@ -109,11 +109,12 @@ if (i0 !== -1 && i1 > i0) {
 
 section('6. README 点名的每个入口都必须真实存在');
 {
-  const named = [...new Set([...readme.matchAll(/test:[\w-]+/g)].map((m) => m[0]))];
+  // \b 词边界：防止把 typecheck:xxx 这类名字里的子串 check:xxx 误当成入口引用
+  const named = [...new Set([...readme.matchAll(/\btest:[\w-]+/g)].map((m) => m[0]))];
   ok(named.length > 0, `README 里抓到 ${named.length} 个 test:* 引用`, '抓不到说明文案形态变了');
   const stale = named.filter((k) => !Object.prototype.hasOwnProperty.call(scripts, k));
   ok(stale.length === 0, 'README 里没有已经不存在的入口名（改了名 / 删了入口都会在这里现形）', stale.join('，'));
-  const sup = [...new Set([...readme.matchAll(/check:[\w-]+/g)].map((m) => m[0]))];
+  const sup = [...new Set([...readme.matchAll(/\bcheck:[\w-]+/g)].map((m) => m[0]))];
   const staleSup = sup.filter((k) => !Object.prototype.hasOwnProperty.call(scripts, k));
   ok(staleSup.length === 0, 'README 里点名的 check:* 入口也都真实存在', staleSup.join('，'));
 }
