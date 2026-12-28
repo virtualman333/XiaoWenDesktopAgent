@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import type {
+  ChatMode,
   Bootstrap,
   DeltaPayload,
   DonePayload,
@@ -51,10 +52,11 @@ export const api = {
   sendChat: (
     sessionId: string,
     taskId: string,
+    mode: ChatMode,
     messages: UiChatMessage[],
     attachments: PasteAttachment[],
   ) =>
-    invoke<void>('send_chat', { sessionId, taskId, messages, attachments }),
+    invoke<void>('send_chat', { sessionId, taskId, mode, messages, attachments }),
 }
 
 export function onChatDelta(fn: (p: DeltaPayload) => void) {

@@ -21,6 +21,7 @@ import {
 import type {
   Bootstrap,
   ChatMessageUi,
+  ChatMode,
   ChatSession,
   PasteAttachment,
   QueuedTask,
@@ -54,8 +55,10 @@ const status = ref('就绪')
 const health = ref('')
 const settingsOpen = ref(false)
 const dark = ref(localStorage.getItem('xiaowen-theme') === 'dark')
+const mode = ref<ChatMode>(localStorage.getItem('xiaowen-mode') === 'qa' ? 'qa' : 'task')
 
 watch(dark, (v) => document.documentElement.classList.toggle('dark', v), { immediate: true })
+watch(mode, (v) => localStorage.setItem('xiaowen-mode', v))
 watch(activeWorkspaceId, (v) => localStorage.setItem('xiaowen-workspace', v))
 watch(activeId, (v) => localStorage.setItem('xiaowen-session', v))
 
@@ -341,6 +344,7 @@ function enqueue(text: string, attachments: PasteAttachment[], interrupt = false
   const task: QueuedTask = {
     id: uid(),
     sessionId: session.id,
+    mode: mode.value,
     text: body,
     attachments,
     userMessageId,
@@ -372,7 +376,7 @@ function pump() {
   const history: UiChatMessage[] = buildHistory(s.messages, task.assistantMessageId)
   status.value = task.interrupt ? '插话执行中…' : '思考中…'
   void api
-    .sendChat(task.sessionId, task.id, history, task.attachments)
+    .sendChat(task.sessionId, task.id, task.mode, history, task.attachments)
     .catch((e) => handleLocalFailure(task, String(e)))
 }
 
@@ -486,6 +490,7 @@ function removeAttachment(idx: number) {
       :streaming="streaming"
       :model="model"
       :models="models"
+      :mode="mode"
       :pending="pending"
       :status="status"
       :dark="dark"
@@ -495,6 +500,7 @@ function removeAttachment(idx: number) {
       @interrupt="sendInterrupt"
       @stop="stopChat"
       @select-model="selectModel"
+      @select-mode="mode = $event; status = $event === 'qa' ? '问答模式：快速响应' : '任务模式：调用工具，交付产物'"
       @refresh-models="refreshModels()"
       @add-attachments="addAttachments"
       @remove-attachment="removeAttachment"

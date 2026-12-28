@@ -63,6 +63,9 @@ const collapsed = ref(false)
         style="background: color-mix(in srgb, var(--brand) 9%, transparent)"
       >
         <Loader2 :size="12" class="animate-spin" style="color: var(--brand)" />
+        <span class="shrink-0 text-[10px]" style="color: var(--muted)">
+          {{ activeTask.mode === 'qa' ? '问答' : '任务' }}
+        </span>
         <span class="min-w-0 flex-1 truncate">{{ activeTask.text }}</span>
         <span
           v-if="activeTask.interrupt"
@@ -83,6 +86,9 @@ const collapsed = ref(false)
           class="shrink-0 rounded px-1 py-0.5 text-[10px] font-medium text-white"
           style="background: var(--brand)"
         >插话</span>
+        <span class="shrink-0 text-[10px]" style="color: var(--muted)">
+          {{ t.mode === 'qa' ? '问答' : '任务' }}
+        </span>
         <span class="min-w-0 flex-1 truncate">{{ t.text }}</span>
         <button
           class="hidden shrink-0 p-0.5 hover:text-[var(--brand)] group-hover:block"

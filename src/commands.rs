@@ -239,18 +239,20 @@ pub async fn send_chat(
     state: State<'_, AppState>,
     session_id: String,
     task_id: String,
+    mode: String,
     messages: Vec<UiChatMessage>,
     attachments: Vec<PasteAttachment>,
 ) -> Result<(), String> {
     if state.streaming.load(Ordering::Relaxed) {
         return Err("正在生成中".into());
     }
-    let (base, api_key, model) = {
+    let (base, api_key, model, user_system) = {
         let cfg = state.cfg.lock().unwrap_or_else(|e| e.into_inner());
         (
             str_of(&cfg, "apiBaseUrl").to_string(),
             str_of(&cfg, "apiKey").to_string(),
             str_of(&cfg, "model").to_string(),
+            str_of(&cfg, "systemPrompt").trim().to_string(),
         )
     };
     if api_key.is_empty() || api_key.contains("***") {
@@ -260,14 +262,17 @@ pub async fn send_chat(
         return Err("消息不能为空".into());
     }
 
-    let mut payload: Vec<ChatMessage> = messages
-        .iter()
-        .rev()
-        .take(20)
-        .rev()
-        .filter(|m| !m.text.trim().is_empty())
-        .map(|m| ChatMessage::text(&m.role, &m.text))
-        .collect();
+    let mut payload: Vec<ChatMessage> =
+        vec![ChatMessage::text("system", mode_system_prompt(&mode, &user_system))];
+    payload.extend(
+        messages
+            .iter()
+            .rev()
+            .take(20)
+            .rev()
+            .filter(|m| !m.text.trim().is_empty())
+            .map(|m| ChatMessage::text(&m.role, &m.text)),
+    );
     let mut note = String::new();
     if !attachments.is_empty()
         && let Some(last) = payload.last_mut()
@@ -354,6 +359,21 @@ pub async fn send_chat(
     Ok(())
 }
 
+/// 模式系统提示：问答求快、任务求完整交付；用户自定义 systemPrompt 追加在后。
+fn mode_system_prompt(mode: &str, user_system: &str) -> String {
+    let mut text = if mode == "qa" {
+        "当前为问答模式：直接、简洁地回答用户问题，不调用工具，不展开长篇产物，快速响应。"
+    } else {
+        "当前为任务模式：可以调用工具、分步执行并交付完整产物，输出结构化结果。"
+    }
+    .to_string();
+    if !user_system.is_empty() {
+        text.push('\n');
+        text.push_str(user_system);
+    }
+    text
+}
+
 fn last_text(parts: &[ContentPart]) -> String {
     parts
         .iter()
@@ -362,4 +382,21 @@ fn last_text(parts: &[ContentPart]) -> String {
             ContentPart::Image(_) => None,
         })
         .unwrap_or_else(|| "看看这个附件".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mode_system_prompt_distinguishes_qa_and_task() {
+        let qa = mode_system_prompt("qa", "用中文回答");
+        assert!(qa.contains("问答模式"));
+        assert!(!qa.contains("任务模式"));
+        assert!(qa.ends_with("用中文回答"));
+
+        let task = mode_system_prompt("task", "");
+        assert!(task.contains("任务模式"));
+        assert!(!task.contains("用中文回答"));
+    }
 }

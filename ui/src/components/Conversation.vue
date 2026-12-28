@@ -4,13 +4,14 @@ import { Diamond, RefreshCw, Sun, Moon } from '@lucide/vue'
 import MessageItem from './MessageItem.vue'
 import Composer from './Composer.vue'
 import QueuePanel from './QueuePanel.vue'
-import type { ChatSession, PasteAttachment, QueuedTask } from '../types'
+import type { ChatMode, ChatSession, PasteAttachment, QueuedTask } from '../types'
 
 const props = defineProps<{
   session: ChatSession
   streaming: boolean
   model: string
   models: string[]
+  mode: ChatMode
   pending: PasteAttachment[]
   status: string
   dark: boolean
@@ -23,6 +24,7 @@ const emit = defineEmits<{
   interrupt: [text: string]
   stop: []
   selectModel: [model: string]
+  selectMode: [mode: ChatMode]
   refreshModels: []
   addAttachments: [items: PasteAttachment[]]
   removeAttachment: [index: number]
@@ -118,6 +120,7 @@ watch(
           <Composer
             :model="model"
             :models="models"
+            :mode="mode"
             :streaming="streaming"
             :has-queue="queue.length > 0 || streaming"
             :pending="pending"
@@ -126,6 +129,7 @@ watch(
             @interrupt="emit('interrupt', $event)"
             @stop="emit('stop')"
             @select-model="emit('selectModel', $event)"
+            @select-mode="emit('selectMode', $event)"
             @add-attachments="emit('addAttachments', $event)"
             @remove-attachment="emit('removeAttachment', $event)"
             @hint="emit('hint', $event)"

@@ -1,12 +1,25 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { ArrowUp, Check, ChevronDown, Film, Paperclip, Plus, Square, X, Zap } from '@lucide/vue'
+import {
+  ArrowUp,
+  Boxes,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Film,
+  MessageCircleQuestion,
+  Plus,
+  Square,
+  X,
+  Zap,
+} from '@lucide/vue'
 import { api } from '../api'
-import type { PasteAttachment } from '../types'
+import type { ChatMode, PasteAttachment } from '../types'
 
 const props = defineProps<{
   model: string
   models: string[]
+  mode: ChatMode
   streaming: boolean
   hasQueue: boolean
   pending: PasteAttachment[]
@@ -18,6 +31,7 @@ const emit = defineEmits<{
   interrupt: [text: string]
   stop: []
   selectModel: [model: string]
+  selectMode: [mode: ChatMode]
   addAttachments: [items: PasteAttachment[]]
   removeAttachment: [index: number]
   hint: [text: string]
@@ -25,6 +39,12 @@ const emit = defineEmits<{
 
 const draft = ref('')
 const open = ref(false)
+const modeOpen = ref(false)
+
+const MODES: Array<{ id: ChatMode; title: string; desc: string }> = [
+  { id: 'task', title: '任务', desc: '调用工具，交付产物' },
+  { id: 'qa', title: '问答', desc: '询问答疑，快速响应' },
+]
 
 async function onPaste(e: ClipboardEvent) {
   e.preventDefault()
@@ -128,9 +148,48 @@ watch(
           >
             <Plus :size="17" />
           </button>
-          <span class="flex items-center gap-1 text-[12px]" style="color: var(--muted)">
-            <Paperclip :size="12" /> 附件
-          </span>
+          <div class="relative">
+            <button
+              class="flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[12px] font-medium transition-colors hover:opacity-85"
+              style="background: var(--hover); color: var(--text)"
+              title="切换任务 / 问答模式"
+              @click="modeOpen = !modeOpen; open = false"
+            >
+              <Boxes v-if="mode === 'task'" :size="14" />
+              <MessageCircleQuestion v-else :size="14" />
+              <span>{{ mode === 'task' ? '任务' : '问答' }}</span>
+              <ChevronUp :size="12" style="color: var(--muted)" />
+            </button>
+
+            <div
+              v-if="modeOpen"
+              class="absolute bottom-9 left-0 z-30 w-[248px] rounded-[14px] border p-1.5"
+              style="background: var(--surface); border-color: var(--border); box-shadow: var(--shadow)"
+            >
+              <button
+                v-for="item in MODES"
+                :key="item.id"
+                class="flex w-full items-center gap-2 rounded-[10px] px-3 py-2 text-left transition-colors hover:bg-[var(--hover)]"
+                @click="emit('selectMode', item.id); modeOpen = false"
+              >
+                <component
+                  :is="item.id === 'task' ? Boxes : MessageCircleQuestion"
+                  :size="18"
+                  style="color: var(--secondary)"
+                />
+                <div class="min-w-0 flex-1">
+                  <div class="text-[14px] font-semibold" style="color: var(--text)">{{ item.title }}</div>
+                  <div class="mt-0.5 text-[12px]" style="color: var(--muted)">{{ item.desc }}</div>
+                </div>
+                <Check
+                  v-if="mode === item.id"
+                  :size="15"
+                  :stroke-width="2.5"
+                  style="color: var(--ok)"
+                />
+              </button>
+            </div>
+          </div>
         </div>
 
         <div class="flex items-center gap-2">
@@ -147,7 +206,7 @@ watch(
             <button
               class="flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[12px] transition-colors hover:bg-[var(--hover)]"
               style="color: var(--secondary)"
-              @click="open = !open"
+              @click="open = !open; modeOpen = false"
             >
               <span class="max-w-[170px] truncate">{{ model }}</span>
               <ChevronDown :size="13" />

@@ -12,6 +12,7 @@ import type { ChatMessageUi, QueuedTask } from './types.ts'
 const task = (id: string, text: string, interrupt = false): QueuedTask => ({
   id,
   sessionId: 's1',
+  mode: 'task',
   text,
   attachments: [],
   userMessageId: `u-${id}`,

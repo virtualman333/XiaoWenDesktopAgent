@@ -1,3 +1,5 @@
+export type ChatMode = 'task' | 'qa'
+
 export interface PasteAttachment {
   kind: 'image' | 'video'
   dataUrl?: string
@@ -46,6 +48,7 @@ export interface Workspace {
 export interface QueuedTask {
   id: string
   sessionId: string
+  mode: ChatMode
   text: string
   attachments: PasteAttachment[]
   userMessageId: string
