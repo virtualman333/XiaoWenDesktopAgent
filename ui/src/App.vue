@@ -40,7 +40,7 @@ import type {
 } from './types'
 
 const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-const DEFAULT_WORKSPACE: Workspace = { id: 'default', name: '默认空间' }
+const DEFAULT_WORKSPACE: Workspace = { id: 'default', name: '默认空间', dirs: [] }
 const makeSession = (workspaceId: string): ChatSession => ({
   id: uid(),
   workspaceId,
@@ -98,6 +98,9 @@ const modelOrder = computed(() => {
   return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : []
 })
 const sortedModels = computed(() => sortModels(models.value, modelOrder.value))
+const activeWorkspaceDirs = computed(
+  () => workspaces.value.find((w) => w.id === activeWorkspaceId.value)?.dirs ?? [],
+)
 const streaming = computed(() => activeTask.value?.sessionId === activeSession.value.id)
 
 let unsubscribers: Array<() => void> = []
@@ -130,10 +133,19 @@ function ensureActiveSession() {
 function restoreWorkspaceState(cfg: Record<string, unknown>) {
   const ws = cfg.workspaces
   if (Array.isArray(ws)) {
-    const parsed = ws.filter(
-      (x): x is Workspace =>
-        !!x && typeof x === 'object' && typeof (x as Workspace).id === 'string' && typeof (x as Workspace).name === 'string',
-    )
+    const parsed: Workspace[] = []
+    for (const raw of ws) {
+      if (!raw || typeof raw !== 'object') continue
+      const w = raw as Partial<Workspace>
+      if (typeof w.id !== 'string' || typeof w.name !== 'string') continue
+      parsed.push({
+        id: w.id,
+        name: w.name,
+        dirs: Array.isArray(w.dirs)
+          ? w.dirs.filter((d): d is string => typeof d === 'string' && !!d.trim())
+          : [],
+      })
+    }
     if (parsed.length) workspaces.value = parsed
   }
   const ss = cfg.sessions
@@ -280,7 +292,7 @@ function switchWorkspace(id: string) {
 function createWorkspace(name: string) {
   const trimmed = name.trim()
   if (!trimmed) return
-  const ws: Workspace = { id: uid(), name: trimmed }
+  const ws: Workspace = { id: uid(), name: trimmed, dirs: [] }
   workspaces.value.push(ws)
   activeWorkspaceId.value = ws.id
   const s = makeSession(ws.id)
@@ -317,6 +329,26 @@ function deleteWorkspace(id: string) {
   ensureActiveSession()
   status.value = '已删除工作空间'
   persistSoon()
+}
+
+async function addWorkspaceDir() {
+  const picked = await api.pickDirectory().catch(() => null)
+  if (!picked) return
+  const ws = workspaces.value.find((w) => w.id === activeWorkspaceId.value)
+  if (!ws) return
+  if (!ws.dirs.includes(picked)) {
+    ws.dirs = [...ws.dirs, picked]
+    persistSoon()
+  }
+  status.value = `已绑定工作目录：${picked}`
+}
+
+function removeWorkspaceDir(dir: string) {
+  const ws = workspaces.value.find((w) => w.id === activeWorkspaceId.value)
+  if (!ws) return
+  ws.dirs = ws.dirs.filter((d) => d !== dir)
+  persistSoon()
+  status.value = `已解绑工作目录：${dir}`
 }
 
 // ---- 会话 ----
@@ -522,7 +554,7 @@ function pump() {
   const history: UiChatMessage[] = buildHistory(s.messages, task.assistantMessageId)
   status.value = task.interrupt ? '插话执行中…' : '思考中…'
   void api
-    .sendChat(task.sessionId, task.id, task.mode, history, task.attachments)
+    .sendChat(task.sessionId, task.id, task.mode, activeWorkspaceDirs.value, history, task.attachments)
     .catch((e) => handleLocalFailure(task, String(e)))
 }
 
@@ -675,6 +707,8 @@ function removeAttachment(idx: number) {
       :models="models"
       :current-model="model"
       :pet-enabled="config.petEnabled !== false"
+      :workspace-name="workspaces.find((w) => w.id === activeWorkspaceId)?.name || '默认空间'"
+      :workspace-dirs="activeWorkspaceDirs"
       @close="settingsOpen = false"
       @saved="(c) => { config = c }"
       @models-updated="(list) => { models = list; status = `已加载 ${list.length} 个模型` }"
@@ -682,6 +716,8 @@ function removeAttachment(idx: number) {
       @check-update="runUpdateCheck(true)"
       @toggle-pet="togglePet"
       @toggle-full-access="toggleFullAccess"
+      @add-workspace-dir="addWorkspaceDir"
+      @remove-workspace-dir="removeWorkspaceDir"
     />
     <UpdateBanner
       v-if="updateInfo"

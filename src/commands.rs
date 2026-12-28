@@ -150,6 +150,58 @@ pub fn get_config_dir() -> String {
     config::app_data_dir().to_string_lossy().into_owned()
 }
 
+/// 打开系统原生文件夹选择对话框（供工作空间绑定多个工作目录）。
+#[tauri::command]
+pub fn pick_directory() -> Option<String> {
+    rfd::FileDialog::new()
+        .set_title("选择要绑定的工作目录")
+        .pick_folder()
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
+/// 增强提示词：把草稿改写为清晰、具体、可执行的任务描述。
+#[tauri::command]
+pub async fn enhance_prompt(
+    state: State<'_, AppState>,
+    text: String,
+) -> Result<String, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("请先输入需要增强的内容".into());
+    }
+    let (base, api_key, model) = {
+        let cfg = state.cfg.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            str_of(&cfg, "apiBaseUrl").to_string(),
+            str_of(&cfg, "apiKey").to_string(),
+            str_of(&cfg, "model").to_string(),
+        )
+    };
+    if api_key.is_empty() || api_key.contains("***") {
+        return Err("请先在设置里配置 API Key".into());
+    }
+    let messages = vec![
+        ChatMessage::text("system",
+            "你是提示词优化助手。把用户的原始描述改写为清晰、具体、可执行的任务提示，明确目标、约束条件与期望的交付形式；保持原意与语言，不编造事实，只输出改写后的正文。"),
+        ChatMessage::text("user", text),
+    ];
+    let mut callbacks = ChatCallbacks {
+        on_delta: |d: &str| { let _ = d; },
+        on_reasoning: |n: usize| { let _ = n; },
+    };
+    let enhanced = llm::stream_chat(
+        &base,
+        &api_key,
+        &model,
+        &messages,
+        &mut callbacks,
+        Arc::new(AtomicBool::new(false)),
+        Duration::from_secs(60),
+    )
+    .await?;
+    Ok(enhanced.trim().to_string())
+}
+
 #[tauri::command]
 pub fn get_health(state: State<'_, AppState>) -> String {
     state
@@ -303,12 +355,14 @@ fn cancel_current(state: &AppState) {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments, reason = "Tauri 命令上下文参数")]
 pub async fn send_chat(
     app: AppHandle,
     state: State<'_, AppState>,
     session_id: String,
     task_id: String,
     mode: String,
+    workspace_dirs: Vec<String>,
     messages: Vec<UiChatMessage>,
     attachments: Vec<PasteAttachment>,
 ) -> Result<(), String> {
@@ -354,6 +408,12 @@ pub async fn send_chat(
         system_text.push_str(
             "\n你可以调用本地工具完成任务。需要操作本机时先说明计划再调用工具；收到工具结果后继续推进，并在最终回复里交付完整结果。",
         );
+    }
+    if !workspace_dirs.is_empty() {
+        system_text.push_str("\n当前工作空间绑定的工作目录（相对路径以第一个目录为基准）：");
+        for d in &workspace_dirs {
+            system_text.push_str(&format!("\n- {d}"));
+        }
     }
     let mut payload: Vec<Value> = vec![ChatMessage::text("system", &system_text).to_json()];
     payload.extend(
@@ -434,6 +494,7 @@ pub async fn send_chat(
                 &sid,
                 &tid,
                 payload,
+                workspace_dirs,
                 full_access,
                 max_turns,
                 approvals,
@@ -481,6 +542,7 @@ async fn run_agent_loop<F, G>(
     sid: &str,
     tid: &str,
     mut messages: Vec<Value>,
+    workspace_dirs: Vec<String>,
     full_access: bool,
     max_turns: usize,
     approvals: Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>,
@@ -573,7 +635,7 @@ where
             };
 
             let (ok, output) = if approved {
-                match tools::execute_tool(&call.name, &call.arguments, full_access).await {
+                match tools::execute_tool_with_dirs(&call.name, &call.arguments, &workspace_dirs).await {
                     Ok(o) => (true, o),
                     Err(e) => (false, e),
                 }

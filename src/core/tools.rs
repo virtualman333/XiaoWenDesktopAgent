@@ -163,12 +163,21 @@ pub fn summarize(name: &str, args: &Value) -> String {
 
 /// 执行工具；权限确认由 Agent 循环负责，高风险命令始终需要显式确认。
 pub async fn execute_tool(name: &str, args: &Value, _full_access: bool) -> Result<String, String> {
+    execute_tool_with_dirs(name, args, &[]).await
+}
+
+/// 带工作空间绑定目录执行工具（相对路径优先以绑定目录为基准）。
+pub async fn execute_tool_with_dirs(
+    name: &str,
+    args: &Value,
+    dirs: &[String],
+) -> Result<String, String> {
     match name {
-        "exec_command" => exec_command(args).await,
-        "read_file" => read_file(args),
-        "write_file" => write_file(args),
-        "list_dir" => list_dir(args),
-        "search_files" => search_files(args),
+        "exec_command" => exec_command_with_dirs(args, dirs).await,
+        "read_file" => read_file_with_dirs(args, dirs),
+        "write_file" => write_file_with_dirs(args, dirs),
+        "list_dir" => list_dir_with_dirs(args, dirs),
+        "search_files" => search_files_with_dirs(args, dirs),
         "get_system_info" => get_system_info(),
         "screenshot" => screenshot_data_url(),
         _ => Err(format!("未知工具：{name}")),
@@ -192,14 +201,14 @@ fn truncate(text: &str, max: usize) -> String {
     }
 }
 
-async fn exec_command(args: &Value) -> Result<String, String> {
+async fn exec_command_with_dirs(args: &Value, dirs: &[String]) -> Result<String, String> {
     let command = str_arg(args, "command")?;
-    let out = tokio::time::timeout(
-        Duration::from_secs(30),
-        Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &command])
-            .output(),
-    )
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &command]);
+    if let Some(base) = dirs.first() {
+        cmd.current_dir(base);
+    }
+    let out = tokio::time::timeout(Duration::from_secs(30), cmd.output())
     .await
     .map_err(|_| "命令执行超时（30 秒）".to_string())?
     .map_err(|e| format!("启动 PowerShell 失败：{e}"))?;
@@ -215,17 +224,20 @@ async fn exec_command(args: &Value) -> Result<String, String> {
     Ok(truncate(text.trim(), 4000))
 }
 
-fn resolve_path(raw: &str) -> Result<PathBuf, String> {
+fn resolve_path_with_dirs(raw: &str, dirs: &[String]) -> Result<PathBuf, String> {
     let p = Path::new(raw);
     if p.is_absolute() {
         return Ok(p.to_path_buf());
+    }
+    if let Some(base) = dirs.first() {
+        return Ok(PathBuf::from(base).join(p));
     }
     let home = crate::core::config::home_dir().unwrap_or_else(|| PathBuf::from("."));
     Ok(home.join(p))
 }
 
-fn read_file(args: &Value) -> Result<String, String> {
-    let path = resolve_path(&str_arg(args, "path")?)?;
+fn read_file_with_dirs(args: &Value, dirs: &[String]) -> Result<String, String> {
+    let path = resolve_path_with_dirs(&str_arg(args, "path")?, dirs)?;
     let text = std::fs::read_to_string(&path).map_err(|e| format!("读取失败：{e}"))?;
     let lines: Vec<&str> = text.lines().collect();
     let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as usize;
@@ -240,8 +252,8 @@ fn read_file(args: &Value) -> Result<String, String> {
     Ok(truncate(&picked.join("\n"), 6000))
 }
 
-fn write_file(args: &Value) -> Result<String, String> {
-    let path = resolve_path(&str_arg(args, "path")?)?;
+fn write_file_with_dirs(args: &Value, dirs: &[String]) -> Result<String, String> {
+    let path = resolve_path_with_dirs(&str_arg(args, "path")?, dirs)?;
     let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
@@ -250,8 +262,8 @@ fn write_file(args: &Value) -> Result<String, String> {
     Ok(format!("已写入 {}（{} 字符）", path.display(), content.chars().count()))
 }
 
-fn list_dir(args: &Value) -> Result<String, String> {
-    let path = resolve_path(&str_arg(args, "path")?)?;
+fn list_dir_with_dirs(args: &Value, dirs: &[String]) -> Result<String, String> {
+    let path = resolve_path_with_dirs(&str_arg(args, "path")?, dirs)?;
     let mut lines = Vec::new();
     for entry in std::fs::read_dir(&path).map_err(|e| format!("列目录失败：{e}"))? {
         let e = entry.map_err(|e| e.to_string())?;
@@ -263,8 +275,8 @@ fn list_dir(args: &Value) -> Result<String, String> {
     Ok(truncate(&lines.join("\n"), 4000))
 }
 
-fn search_files(args: &Value) -> Result<String, String> {
-    let root = resolve_path(&str_arg(args, "path")?)?;
+fn search_files_with_dirs(args: &Value, dirs: &[String]) -> Result<String, String> {
+    let root = resolve_path_with_dirs(&str_arg(args, "path")?, dirs)?;
     let pattern = str_arg(args, "pattern")?;
     let mut out = Vec::new();
     fn walk(dir: &Path, pattern: &str, out: &mut Vec<String>) {

@@ -17,6 +17,8 @@ import type {
 export const api = {
   bootstrap: () => invoke<Bootstrap>('bootstrap'),
   getConfigDir: () => invoke<string>('get_config_dir'),
+  pickDirectory: () => invoke<string | null>('pick_directory'),
+  enhancePrompt: (text: string) => invoke<string>('enhance_prompt', { text }),
   getHealth: () => invoke<string>('get_health'),
   setConfig: (patch: Record<string, unknown>) =>
     invoke<Bootstrap>('set_config', { patch }),
@@ -27,7 +29,7 @@ export const api = {
     invoke<PasteAttachment[]>('read_clipboard_attachments'),
   saveWorkspaceState: (workspaces: Workspace[], sessions: ChatSession[]) =>
     invoke<void>('save_workspace_state', {
-      workspaces: workspaces.map(({ id, name }) => ({ id, name })),
+      workspaces: workspaces.map(({ id, name, dirs }) => ({ id, name, dirs: dirs ?? [] })),
       sessions: sessions.map((s) => ({
         id: s.id,
         workspaceId: s.workspaceId,
@@ -59,10 +61,11 @@ export const api = {
     sessionId: string,
     taskId: string,
     mode: ChatMode,
+    workspaceDirs: string[],
     messages: UiChatMessage[],
     attachments: PasteAttachment[],
   ) =>
-    invoke<void>('send_chat', { sessionId, taskId, mode, messages, attachments }),
+    invoke<void>('send_chat', { sessionId, taskId, mode, workspaceDirs, messages, attachments }),
 }
 
 export function onChatDelta(fn: (p: DeltaPayload) => void) {

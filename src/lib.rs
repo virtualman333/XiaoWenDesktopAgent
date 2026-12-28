@@ -39,6 +39,8 @@ pub fn run() -> Result<(), String> {
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap,
             commands::get_config_dir,
+            commands::pick_directory,
+            commands::enhance_prompt,
             commands::get_health,
             commands::set_config,
             commands::select_model,

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ArrowDown, ArrowUp, Check, Download, RefreshCw, X } from '@lucide/vue'
+import { ArrowDown, ArrowUp, Check, Download, Folder, Plus, RefreshCw, X } from '@lucide/vue'
 import { api } from '../api'
 import { moveModel, sortModels } from '../models'
 
@@ -10,6 +10,8 @@ const props = defineProps<{
   models: string[]
   currentModel: string
   petEnabled: boolean
+  workspaceName: string
+  workspaceDirs: string[]
 }>()
 
 const emit = defineEmits<{
@@ -20,6 +22,8 @@ const emit = defineEmits<{
   checkUpdate: []
   togglePet: []
   toggleFullAccess: []
+  addWorkspaceDir: []
+  removeWorkspaceDir: [dir: string]
 }>()
 
 const baseUrl = ref('')
@@ -227,6 +231,49 @@ async function save() {
           :style="{ background: petEnabled ? 'var(--brand)' : 'var(--muted)' }"
           @click="emit('togglePet')"
         >{{ petEnabled ? '已开启' : '已关闭' }}</button>
+      </div>
+
+      <div class="mt-4 flex flex-col gap-2">
+        <div class="flex items-center justify-between">
+          <span class="text-[12px]" style="color: var(--muted)">
+            「{{ workspaceName }}」绑定的工作目录（可多个）
+          </span>
+          <button
+            class="flex h-7 items-center gap-1 rounded-lg border px-2.5 text-[12px] hover:bg-[var(--hover)]"
+            style="border-color: var(--border); color: var(--brand)"
+            @click="emit('addWorkspaceDir')"
+          >
+            <Plus :size="12" /> 添加目录
+          </button>
+        </div>
+        <div
+          class="max-h-[120px] overflow-y-auto rounded-lg border p-1"
+          style="background: var(--bg); border-color: var(--border)"
+        >
+          <div
+            v-for="d in workspaceDirs"
+            :key="d"
+            class="group flex h-[28px] items-center gap-1.5 rounded-md px-2 text-[11px] hover:bg-[var(--hover)]"
+          >
+            <Folder :size="12" style="color: var(--muted); flex-shrink: 0" />
+            <span class="min-w-0 flex-1 truncate" :title="d">{{ d }}</span>
+            <button
+              class="hidden p-0.5 hover:text-[var(--danger)] group-hover:block"
+              style="color: var(--muted)"
+              title="解绑"
+              @click="emit('removeWorkspaceDir', d)"
+            >
+              <X :size="11" />
+            </button>
+          </div>
+          <div
+            v-if="!workspaceDirs.length"
+            class="py-2 text-center text-[11px]"
+            style="color: var(--muted)"
+          >
+            未绑定目录，Agent 工具将以用户主目录为相对路径基准
+          </div>
+        </div>
       </div>
 
       <div class="mt-4 flex items-center justify-between">

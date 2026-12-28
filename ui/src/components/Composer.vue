@@ -11,6 +11,7 @@ import {
   Plus,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Square,
   X,
   Zap,
@@ -44,6 +45,22 @@ const emit = defineEmits<{
 const draft = ref('')
 const open = ref(false)
 const modeOpen = ref(false)
+const enhancing = ref(false)
+
+async function enhanceDraft() {
+  const text = draft.value.trim()
+  if (!text || enhancing.value) return
+  enhancing.value = true
+  try {
+    const out = await api.enhancePrompt(text)
+    if (out) draft.value = out
+    emit('hint', '提示词已增强')
+  } catch (e) {
+    emit('hint', String(e))
+  } finally {
+    enhancing.value = false
+  }
+}
 
 const MODES: Array<{ id: ChatMode; title: string; desc: string }> = [
   { id: 'task', title: '任务', desc: '调用工具，交付产物' },
@@ -209,6 +226,15 @@ watch(
         </div>
 
         <div class="flex items-center gap-2">
+          <button
+            class="flex h-7 w-7 items-center justify-center rounded-full transition-colors hover:bg-[var(--hover)] disabled:opacity-40"
+            style="background: var(--hover); color: var(--brand)"
+            :disabled="!draft.trim() || enhancing"
+            title="增强提示词"
+            @click="enhanceDraft"
+          >
+            <Sparkles :size="14" :class="enhancing ? 'animate-pulse' : ''" />
+          </button>
           <button
             v-if="hasQueue || streaming"
             class="flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] transition-colors hover:bg-[var(--hover)]"

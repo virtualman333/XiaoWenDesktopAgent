@@ -43,6 +43,7 @@ export interface ChatSession {
 export interface Workspace {
   id: string
   name: string
+  dirs: string[]
 }
 
 export interface QueuedTask {
