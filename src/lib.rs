@@ -20,6 +20,7 @@ pub fn run() -> Result<(), String> {
     let _enter = runtime.enter();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::new()?)
         .setup(|app| {
             let handle = app.handle().clone();

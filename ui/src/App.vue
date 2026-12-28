@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import Sidebar from './components/Sidebar.vue'
 import Conversation from './components/Conversation.vue'
 import SettingsModal from './components/SettingsModal.vue'
+import UpdateBanner from './components/UpdateBanner.vue'
 import {
   api,
   onChatDelta,
@@ -18,6 +19,8 @@ import {
   promoteInterrupt as promoteTask,
   removeTask,
 } from './queue'
+import { checkForUpdate, decideUpdate } from './update'
+import type { Update } from '@tauri-apps/plugin-updater'
 import type {
   Bootstrap,
   ChatMessageUi,
@@ -54,6 +57,10 @@ const pending = ref<PasteAttachment[]>([])
 const status = ref('就绪')
 const health = ref('')
 const settingsOpen = ref(false)
+const updateInfo = ref<{ version: string; body?: string } | null>(null)
+const updateInstalling = ref(false)
+const updatePercent = ref(0)
+let pendingUpdate: Update | null = null
 const dark = ref(localStorage.getItem('xiaowen-theme') === 'dark')
 const mode = ref<ChatMode>(localStorage.getItem('xiaowen-mode') === 'qa' ? 'qa' : 'task')
 
@@ -162,6 +169,7 @@ onMounted(async () => {
   try {
     applyBootstrap(await api.bootstrap())
     if (status.value === '就绪') await refreshModels(true)
+    window.setTimeout(() => void runUpdateCheck(), 2000)
   } catch (e) {
     status.value = String(e)
   }
@@ -318,6 +326,57 @@ async function selectModel(m: string) {
   } catch (e) {
     status.value = String(e)
   }
+}
+
+// ---- 自动更新 ----
+async function runUpdateCheck(manual = false) {
+  const decision = decideUpdate(config.value, manual)
+  if (!decision.shouldCheck) return
+  if (manual) status.value = '正在检查更新…'
+  const u = await checkForUpdate()
+  if (!u) {
+    if (manual) status.value = '已是最新版本'
+    return
+  }
+  pendingUpdate = u
+  if (decision.autoInstall) {
+    await installUpdate()
+  } else {
+    updateInfo.value = { version: u.version, body: u.body }
+    status.value = `发现新版本 v${u.version}`
+  }
+}
+
+async function installUpdate() {
+  const u = pendingUpdate
+  if (!u || updateInstalling.value) return
+  updateInstalling.value = true
+  updatePercent.value = 0
+  updateInfo.value = { version: u.version, body: u.body }
+  status.value = '正在下载更新…'
+  try {
+    let total = 0
+    let done = 0
+    await u.downloadAndInstall((ev) => {
+      if (ev.event === 'Started') total = ev.data.contentLength ?? 0
+      else if (ev.event === 'Progress') {
+        done += ev.data.chunkLength
+        updatePercent.value = total > 0 ? Math.min(99, Math.round((done / total) * 100)) : 50
+      } else if (ev.event === 'Finished') {
+        updatePercent.value = 100
+      }
+    })
+  } catch (e) {
+    status.value = `更新失败：${String(e)}`
+    updateInstalling.value = false
+    updateInfo.value = null
+  }
+}
+
+function dismissUpdate() {
+  updateInfo.value = null
+  void pendingUpdate?.close()
+  pendingUpdate = null
 }
 
 // ---- 发送队列 ----
@@ -484,6 +543,7 @@ function removeAttachment(idx: number) {
       @remove-session="removeSession"
       @toggle-theme="dark = !dark"
       @open-settings="settingsOpen = true"
+      @check-update="runUpdateCheck(true)"
     />
     <Conversation
       :session="activeSession"
@@ -516,6 +576,15 @@ function removeAttachment(idx: number) {
       :config="config"
       @close="settingsOpen = false"
       @saved="(c) => { config = c; void refreshModels(true) }"
+    />
+    <UpdateBanner
+      v-if="updateInfo"
+      :version="updateInfo.version"
+      :body="updateInfo.body"
+      :percent="updatePercent"
+      :installing="updateInstalling"
+      @install="installUpdate"
+      @dismiss="dismissUpdate"
     />
   </div>
 </template>

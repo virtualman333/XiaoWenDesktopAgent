@@ -1,0 +1,80 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install dependencies
+        run: |
+          pnpm install --no-frozen-lockfile
+          pnpm --dir ui install --no-frozen-lockfile
+
+      - name: Build and bundle
+        run: pnpm exec tauri build
+
+      - name: Sign updater artifact
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart('v')
+          $asset = "小问助手_${version}_x64-setup.exe"
+          pnpm exec tauri signer sign --app-version $version "target/release/bundle/nsis/$asset"
+
+      - name: Generate latest.json
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $version = $tag.TrimStart('v')
+          $asset = "小问助手_${version}_x64-setup.exe"
+          $sigPath = "target/release/bundle/nsis/$asset.sig"
+          if (-not (Test-Path $sigPath)) { throw "Missing signature: $sigPath" }
+          $signature = (Get-Content -Raw $sigPath).Trim()
+          $encoded = [System.Uri]::EscapeDataString($asset)
+          $url = "https://github.com/${{ github.repository }}/releases/download/$tag/$encoded"
+          $manifest = [ordered]@{
+            version = $tag
+            notes = "小问助手 $tag 自动更新包"
+            pub_date = (Get-Date).ToUniversalTime().ToString('o')
+            platforms = [ordered]@{
+              'windows-x86_64' = [ordered]@{
+                url = $url
+                signature = $signature
+              }
+            }
+          }
+          $manifest | ConvertTo-Json -Depth 5 | Set-Content -Path latest.json -Encoding utf8
+          Get-Content latest.json
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          files: |
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/nsis/*.sig
+            latest.json

@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import {
   Check,
   ChevronDown,
+  Download,
   Folder,
   MessageSquare,
   Moon,
@@ -34,6 +35,7 @@ const emit = defineEmits<{
   removeSession: [id: string]
   toggleTheme: []
   openSettings: []
+  checkUpdate: []
 }>()
 
 const open = ref(false)
@@ -228,8 +230,16 @@ function commitEdit() {
     </div>
 
     <div class="flex items-center justify-between px-4 pb-3 pt-2">
-      <span class="text-[11px]" style="color: var(--muted)">v2.2.0 · Rust</span>
+      <span class="text-[11px]" style="color: var(--muted)">v2.3.0 · Rust</span>
       <div class="flex items-center gap-2">
+        <button
+          class="flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-[var(--hover)]"
+          style="color: var(--muted)"
+          title="检查更新"
+          @click="emit('checkUpdate')"
+        >
+          <Download :size="14" />
+        </button>
         <button
           class="flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-[var(--hover)]"
           style="color: var(--muted)"
