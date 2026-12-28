@@ -10,8 +10,21 @@ const props = defineProps<{
   queued?: boolean
 }>()
 
+const emit = defineEmits<{
+  openLink: [url: string]
+}>()
+
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true })
 const rendered = computed(() => md.render(props.message.text || ''))
+
+function onMdClick(e: MouseEvent) {
+  const a = (e.target as HTMLElement).closest('a')
+  const url = a?.getAttribute('href')
+  if (url && /^https?:\/\//i.test(url)) {
+    e.preventDefault()
+    emit('openLink', url)
+  }
+}
 </script>
 
 <template>
@@ -60,13 +73,13 @@ const rendered = computed(() => md.render(props.message.text || ''))
     >
       {{ message.text }}
     </div>
-    <div v-else class="md text-[14px]" v-html="rendered" />
+    <div v-else class="md" v-html="rendered" @click="onMdClick" />
   </div>
 
   <div
     v-else
-    class="rounded-[12px] border px-4 py-3 text-[14px] leading-relaxed"
-    style="background: var(--user-bg); border-color: var(--border)"
+    class="rounded-[12px] border px-4 py-3 leading-relaxed"
+    :style="{ background: 'var(--user-bg)', borderColor: 'var(--border)', fontSize: 'var(--chat-font-size)' }"
   >
     <div class="whitespace-pre-wrap">{{ message.text }}</div>
     <div v-if="message.attachments.length" class="mt-3 flex flex-wrap gap-2">

@@ -19,6 +19,7 @@ export const api = {
   getConfigDir: () => invoke<string>('get_config_dir'),
   pickDirectory: () => invoke<string | null>('pick_directory'),
   enhancePrompt: (text: string) => invoke<string>('enhance_prompt', { text }),
+  openExternal: (url: string) => invoke<void>('open_external', { url }),
   getHealth: () => invoke<string>('get_health'),
   setConfig: (patch: Record<string, unknown>) =>
     invoke<Bootstrap>('set_config', { patch }),

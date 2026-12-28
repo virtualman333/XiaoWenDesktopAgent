@@ -1,6 +1,19 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ArrowDown, ArrowUp, Check, Download, Folder, Plus, RefreshCw, X } from '@lucide/vue'
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Download,
+  Folder,
+  Info,
+  Plus,
+  RefreshCw,
+  Shield,
+  SlidersHorizontal,
+  Sparkles,
+  X,
+} from '@lucide/vue'
 import { api } from '../api'
 import { moveModel, sortModels } from '../models'
 
@@ -26,32 +39,73 @@ const emit = defineEmits<{
   removeWorkspaceDir: [dir: string]
 }>()
 
+type Category = 'general' | 'permission' | 'model' | 'update' | 'about'
+const CATEGORIES: Array<{ id: Category; label: string }> = [
+  { id: 'general', label: '常规' },
+  { id: 'permission', label: '权限' },
+  { id: 'model', label: '模型' },
+  { id: 'update', label: '更新' },
+  { id: 'about', label: '关于' },
+]
+
+const active = ref<Category>('general')
+const query = ref('')
 const baseUrl = ref('')
 const apiKey = ref('')
 const model = ref('')
+const fontSize = ref(2)
+const linkOpenMode = ref<'builtin' | 'system'>('builtin')
+const preventSleep = ref(true)
+const autoStart = ref(false)
+const proxyMode = ref<'system' | 'direct' | 'custom'>('system')
+const proxyUrl = ref('')
+const modelOrder = ref<string[]>([])
 const error = ref('')
 const saving = ref(false)
 const fetching = ref(false)
 const configDir = ref('')
 
-const modelOrder = ref<string[]>([])
 const sortedModels = computed(() => sortModels(props.models, modelOrder.value))
 
 watch(
   () => props.open,
   async (v) => {
     if (!v) return
-    baseUrl.value = String(props.config.apiBaseUrl ?? '')
+    const c = props.config
+    baseUrl.value = String(c.apiBaseUrl ?? '')
     apiKey.value = ''
-    model.value = String(props.config.model ?? '')
-    error.value = ''
-    const saved = props.config.modelOrder
-    modelOrder.value = Array.isArray(saved)
-      ? saved.filter((x): x is string => typeof x === 'string')
+    model.value = String(c.model ?? '')
+    fontSize.value = Math.min(6, Math.max(1, Number(c.fontSize ?? 2)))
+    linkOpenMode.value = c.linkOpenMode === 'system' ? 'system' : 'builtin'
+    preventSleep.value = c.preventSleep !== false
+    autoStart.value = c.autoStart === true
+    proxyMode.value = c.proxyMode === 'direct' || c.proxyMode === 'custom' ? c.proxyMode : 'system'
+    proxyUrl.value = String(c.proxyUrl ?? '')
+    modelOrder.value = Array.isArray(c.modelOrder)
+      ? c.modelOrder.filter((x): x is string => typeof x === 'string')
       : []
+    error.value = ''
+    query.value = ''
+    active.value = 'general'
     configDir.value = await api.getConfigDir().catch(() => '')
   },
 )
+
+function match(text: string): boolean {
+  const q = query.value.trim().toLowerCase()
+  return !q || text.toLowerCase().includes(q)
+}
+
+async function setSwitch(key: 'autoStart' | 'preventSleep' | 'fullAccess', value: boolean) {
+  try {
+    const boot = await api.setConfig({ [key]: value })
+    emit('saved', boot.config)
+    if (key === 'autoStart') autoStart.value = value
+    if (key === 'preventSleep') preventSleep.value = value
+  } catch (e) {
+    error.value = String(e)
+  }
+}
 
 async function fetchModels() {
   fetching.value = true
@@ -86,6 +140,11 @@ async function save() {
     const patch: Record<string, unknown> = {
       apiBaseUrl: baseUrl.value.trim(),
       model: model.value.trim(),
+      fontSize: fontSize.value,
+      linkOpenMode: linkOpenMode.value,
+      preventSleep: preventSleep.value,
+      proxyMode: proxyMode.value,
+      proxyUrl: proxyUrl.value.trim(),
       modelOrder: modelOrder.value,
     }
     if (apiKey.value.trim()) patch.apiKey = apiKey.value.trim()
@@ -107,201 +166,408 @@ async function save() {
     @click.self="emit('close')"
   >
     <div
-      class="max-h-[86vh] w-[460px] overflow-y-auto rounded-[14px] border p-5"
+      class="flex h-[640px] w-[880px] max-w-[94vw] overflow-hidden rounded-[14px] border"
       style="background: var(--surface); border-color: var(--border); box-shadow: var(--shadow)"
     >
-      <div class="mb-5 flex items-center justify-between">
-        <h2 class="text-[15px] font-semibold">设置</h2>
-        <button
-          class="flex h-7 w-7 items-center justify-center rounded-md hover:bg-[var(--hover)]"
-          style="color: var(--muted)"
-          @click="emit('close')"
-        >
-          <X :size="16" />
-        </button>
-      </div>
-
-      <div class="flex flex-col gap-4">
-        <label class="flex flex-col gap-1.5">
-          <span class="text-[12px]" style="color: var(--muted)">接口地址（OpenAI 兼容）</span>
-          <input
-            v-model="baseUrl"
-            class="h-9 rounded-lg border px-3 text-[13px] outline-none focus:border-[var(--brand)]"
-            style="background: var(--bg); border-color: var(--border)"
-            placeholder="https://api.deepseek.com"
-          />
-        </label>
-        <label class="flex flex-col gap-1.5">
-          <span class="text-[12px]" style="color: var(--muted)">
-            API Key（留空则保持当前值，当前：{{ String(config.apiKey || '未设置') }}）
-          </span>
-          <input
-            v-model="apiKey"
-            type="password"
-            class="h-9 rounded-lg border px-3 text-[13px] outline-none focus:border-[var(--brand)]"
-            style="background: var(--bg); border-color: var(--border)"
-            placeholder="sk-..."
-          />
-        </label>
-        <label class="flex flex-col gap-1.5">
-          <span class="text-[12px]" style="color: var(--muted)">默认模型</span>
-          <input
-            v-model="model"
-            class="h-9 rounded-lg border px-3 text-[13px] outline-none focus:border-[var(--brand)]"
-            style="background: var(--bg); border-color: var(--border)"
-            placeholder="deepseek-chat"
-          />
-        </label>
-
-        <div class="flex flex-col gap-2">
-          <div class="flex items-center justify-between">
-            <span class="text-[12px]" style="color: var(--muted)">模型列表（点击设为默认，可排序）</span>
-            <button
-              class="flex h-7 items-center gap-1 rounded-lg border px-2.5 text-[12px] hover:bg-[var(--hover)] disabled:opacity-50"
-              style="border-color: var(--border); color: var(--brand)"
-              :disabled="fetching"
-              @click="fetchModels"
-            >
-              <RefreshCw :size="12" :class="fetching ? 'animate-spin' : ''" />
-              一键获取模型
-            </button>
-          </div>
-          <div
-            class="max-h-[180px] overflow-y-auto rounded-lg border p-1"
-            style="background: var(--bg); border-color: var(--border)"
-          >
-            <div
-              v-for="(m, idx) in sortedModels"
-              :key="m"
-              class="group flex h-[30px] items-center gap-1.5 rounded-md px-2 text-[12px] hover:bg-[var(--hover)]"
-            >
-              <button class="min-w-0 flex-1 truncate text-left" @click="chooseModel(m)">
-                {{ m }}
-              </button>
-              <Check v-if="m === currentModel" :size="12" style="color: var(--ok)" />
-              <button
-                class="hidden p-0.5 hover:text-[var(--text)] group-hover:block disabled:opacity-30"
-                style="color: var(--muted)"
-                title="上移"
-                :disabled="idx === 0"
-                @click="move(idx, -1)"
-              >
-                <ArrowUp :size="11" />
-              </button>
-              <button
-                class="hidden p-0.5 hover:text-[var(--text)] group-hover:block disabled:opacity-30"
-                style="color: var(--muted)"
-                title="下移"
-                :disabled="idx === sortedModels.length - 1"
-                @click="move(idx, 1)"
-              >
-                <ArrowDown :size="11" />
-              </button>
-            </div>
-            <div
-              v-if="!sortedModels.length"
-              class="py-3 text-center text-[12px]"
-              style="color: var(--muted)"
-            >
-              尚无模型，点「一键获取模型」拉取
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div
-        class="mt-4 flex items-center justify-between rounded-lg border px-3 py-2 text-[12px]"
-        style="border-color: var(--border)"
+      <!-- 左侧分类栏 -->
+      <aside
+        class="flex w-[196px] shrink-0 flex-col border-r px-3 py-4"
+        style="background: var(--sidebar); border-color: var(--border)"
       >
-        <span>允许完全访问（高危命令仍需确认）</span>
-        <button
-          class="rounded-full px-2.5 py-0.5 text-[11px] font-medium text-white"
-          :style="{ background: config.fullAccess === true ? 'var(--danger)' : 'var(--muted)' }"
-          @click="emit('toggleFullAccess')"
-        >{{ config.fullAccess === true ? '已开启' : '已关闭' }}</button>
-      </div>
-
-      <div
-        class="mt-2 flex items-center justify-between rounded-lg border px-3 py-2 text-[12px]"
-        style="border-color: var(--border)"
-      >
-        <span>桌面宠物（Ctrl+Alt+P 召唤）</span>
-        <button
-          class="rounded-full px-2.5 py-0.5 text-[11px] font-medium text-white"
-          :style="{ background: petEnabled ? 'var(--brand)' : 'var(--muted)' }"
-          @click="emit('togglePet')"
-        >{{ petEnabled ? '已开启' : '已关闭' }}</button>
-      </div>
-
-      <div class="mt-4 flex flex-col gap-2">
-        <div class="flex items-center justify-between">
-          <span class="text-[12px]" style="color: var(--muted)">
-            「{{ workspaceName }}」绑定的工作目录（可多个）
-          </span>
+        <div class="mb-4 flex items-center justify-between px-1">
+          <span class="text-[14px] font-semibold">设置</span>
           <button
-            class="flex h-7 items-center gap-1 rounded-lg border px-2.5 text-[12px] hover:bg-[var(--hover)]"
-            style="border-color: var(--border); color: var(--brand)"
-            @click="emit('addWorkspaceDir')"
+            class="flex h-6 w-6 items-center justify-center rounded-md hover:bg-[var(--hover)]"
+            style="color: var(--muted)"
+            @click="emit('close')"
           >
-            <Plus :size="12" /> 添加目录
+            <X :size="14" />
           </button>
         </div>
+
         <div
-          class="max-h-[120px] overflow-y-auto rounded-lg border p-1"
-          style="background: var(--bg); border-color: var(--border)"
+          class="mb-4 flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12px]"
+          style="background: var(--hover); color: var(--muted)"
         >
-          <div
-            v-for="d in workspaceDirs"
-            :key="d"
-            class="group flex h-[28px] items-center gap-1.5 rounded-md px-2 text-[11px] hover:bg-[var(--hover)]"
-          >
-            <Folder :size="12" style="color: var(--muted); flex-shrink: 0" />
-            <span class="min-w-0 flex-1 truncate" :title="d">{{ d }}</span>
-            <button
-              class="hidden p-0.5 hover:text-[var(--danger)] group-hover:block"
-              style="color: var(--muted)"
-              title="解绑"
-              @click="emit('removeWorkspaceDir', d)"
-            >
-              <X :size="11" />
-            </button>
-          </div>
-          <div
-            v-if="!workspaceDirs.length"
-            class="py-2 text-center text-[11px]"
-            style="color: var(--muted)"
-          >
-            未绑定目录，Agent 工具将以用户主目录为相对路径基准
-          </div>
+          <SlidersHorizontal :size="13" />
+          <input
+            v-model="query"
+            placeholder="搜索设置项"
+            class="min-w-0 flex-1 bg-transparent outline-none"
+          />
         </div>
-      </div>
 
-      <div class="mt-4 flex items-center justify-between">
-        <span v-if="configDir" class="min-w-0 truncate text-[11px]" style="color: var(--muted)">
-          配置目录：{{ configDir }}
-        </span>
         <button
-          class="flex shrink-0 items-center gap-1 text-[12px] hover:opacity-80"
-          style="color: var(--brand)"
-          @click="emit('checkUpdate')"
+          v-for="c in CATEGORIES"
+          :key="c.id"
+          class="mb-0.5 flex h-[34px] items-center gap-2 rounded-[8px] px-2.5 text-left text-[13px] transition-colors"
+          :style="{
+            background: active === c.id ? 'var(--hover)' : 'transparent',
+            color: active === c.id ? 'var(--text)' : 'var(--secondary)',
+            fontWeight: active === c.id ? 600 : 400,
+          }"
+          @click="active = c.id"
         >
-          <Download :size="12" /> 手动检查更新
+          <component
+            :is="c.id === 'general' ? SlidersHorizontal : c.id === 'permission' ? Shield : c.id === 'model' ? Sparkles : c.id === 'update' ? Download : Info"
+            :size="14"
+          />
+          <span>{{ c.label }}</span>
         </button>
-      </div>
-      <div v-if="error" class="mt-3 text-[12px]" style="color: var(--danger)">{{ error }}</div>
 
-      <div class="mt-5 flex justify-end gap-2">
-        <button
-          class="h-8 rounded-lg border px-4 text-[13px] hover:bg-[var(--hover)]"
+        <div class="mt-auto px-1 text-[11px]" style="color: var(--muted)">v2.7.0 · Rust</div>
+      </aside>
+
+      <!-- 右侧内容 -->
+      <div class="flex min-w-0 flex-1 flex-col">
+        <div class="flex-1 overflow-y-auto px-7 py-5">
+          <!-- 常规 -->
+          <template v-if="active === 'general'">
+            <h2 class="mb-4 text-[14px] font-semibold" style="color: var(--muted)">常规</h2>
+            <div class="flex flex-col gap-5">
+              <div v-if="match('语言')" class="flex items-center justify-between">
+                <div>
+                  <div class="text-[14px] font-medium">语言</div>
+                  <div class="mt-0.5 text-[12px]" style="color: var(--muted)">界面显示语言</div>
+                </div>
+                <div class="rounded-lg border px-3 py-1.5 text-[12px]" style="border-color: var(--border)">
+                  简体中文
+                </div>
+              </div>
+
+              <div v-if="match('字体大小')" class="flex items-start justify-between gap-6">
+                <div>
+                  <div class="text-[14px] font-medium">字体大小</div>
+                  <div class="mt-0.5 text-[12px]" style="color: var(--muted)">
+                    第 5、6 档仅适用于对话区域
+                  </div>
+                </div>
+                <div class="w-[260px]">
+                  <input
+                    v-model.number="fontSize"
+                    type="range"
+                    min="1"
+                    max="6"
+                    step="1"
+                    class="w-full accent-[var(--brand)]"
+                  />
+                  <div class="mt-1 flex justify-between text-[11px]" style="color: var(--muted)">
+                    <span>小</span>
+                    <span>默认</span>
+                    <span>大</span>
+                  </div>
+                </div>
+              </div>
+
+              <div v-if="match('链接打开方式')" class="flex items-center justify-between">
+                <div>
+                  <div class="text-[14px] font-medium">链接打开方式</div>
+                  <div class="mt-0.5 text-[12px]" style="color: var(--muted)">
+                    设置对话中链接的默认打开策略
+                  </div>
+                </div>
+                <select
+                  v-model="linkOpenMode"
+                  class="rounded-lg border px-3 py-1.5 text-[12px] outline-none"
+                  style="background: var(--bg); border-color: var(--border)"
+                >
+                  <option value="builtin">内置打开</option>
+                  <option value="system">系统浏览器</option>
+                </select>
+              </div>
+
+              <div v-if="match('工作目录')" class="flex flex-col gap-2">
+                <div class="flex items-center justify-between">
+                  <div>
+                    <div class="text-[14px] font-medium">工作目录</div>
+                    <div class="mt-0.5 text-[12px]" style="color: var(--muted)">
+                      「{{ workspaceName }}」可绑定多个目录，作为 Agent 工具路径基准
+                    </div>
+                  </div>
+                  <button
+                    class="flex h-7 items-center gap-1 rounded-lg border px-2.5 text-[12px] hover:bg-[var(--hover)]"
+                    style="border-color: var(--border); color: var(--brand)"
+                    @click="emit('addWorkspaceDir')"
+                  >
+                    <Plus :size="12" /> 添加目录
+                  </button>
+                </div>
+                <div
+                  class="rounded-lg border p-1"
+                  style="background: var(--bg); border-color: var(--border)"
+                >
+                  <div
+                    v-for="d in workspaceDirs"
+                    :key="d"
+                    class="group flex h-[28px] items-center gap-1.5 rounded-md px-2 text-[11px] hover:bg-[var(--hover)]"
+                  >
+                    <Folder :size="12" style="color: var(--muted); flex-shrink: 0" />
+                    <span class="min-w-0 flex-1 truncate" :title="d">{{ d }}</span>
+                    <button
+                      class="hidden p-0.5 hover:text-[var(--danger)] group-hover:block"
+                      style="color: var(--muted)"
+                      title="解绑"
+                      @click="emit('removeWorkspaceDir', d)"
+                    >
+                      <X :size="11" />
+                    </button>
+                  </div>
+                  <div v-if="!workspaceDirs.length" class="py-2 text-center text-[11px]" style="color: var(--muted)">
+                    未绑定目录，默认以用户主目录为相对路径基准
+                  </div>
+                </div>
+              </div>
+            </div>
+          </template>
+
+          <!-- 权限 -->
+          <template v-else-if="active === 'permission'">
+            <h2 class="mb-4 text-[14px] font-semibold" style="color: var(--muted)">权限</h2>
+            <div class="flex flex-col gap-5">
+              <div v-if="match('锁屏运行')" class="flex items-center justify-between">
+                <div>
+                  <div class="text-[14px] font-medium">允许锁屏运行</div>
+                  <div class="mt-0.5 text-[12px]" style="color: var(--muted)">
+                    熄屏后保持唤醒，保障后台 Agent 任务持续执行
+                  </div>
+                </div>
+                <button
+                  class="h-6 w-11 rounded-full p-0.5 transition-colors"
+                  :style="{ background: preventSleep ? 'var(--ok)' : 'var(--hover)' }"
+                  @click="setSwitch('preventSleep', !preventSleep)"
+                >
+                  <span
+                    class="block h-5 w-5 rounded-full bg-white transition-transform"
+                    :style="{ transform: preventSleep ? 'translateX(20px)' : '' }"
+                  />
+                </button>
+              </div>
+
+              <div v-if="match('防止系统休眠')" class="flex items-center justify-between">
+                <div>
+                  <div class="text-[14px] font-medium">运行时防止系统休眠</div>
+                  <div class="mt-0.5 text-[12px]" style="color: var(--muted)">
+                    与锁屏运行共用系统电源保活机制
+                  </div>
+                </div>
+                <span class="text-[12px]" style="color: var(--muted)">
+                  {{ preventSleep ? '已启用' : '已关闭' }}
+                </span>
+              </div>
+
+              <div v-if="match('开机自动启动')" class="flex items-center justify-between">
+                <div>
+                  <div class="text-[14px] font-medium">开机自动启动</div>
+                  <div class="mt-0.5 text-[12px]" style="color: var(--muted)">
+                    登录 Windows 后自动启动小问助手
+                  </div>
+                </div>
+                <button
+                  class="h-6 w-11 rounded-full p-0.5 transition-colors"
+                  :style="{ background: autoStart ? 'var(--ok)' : 'var(--hover)' }"
+                  @click="setSwitch('autoStart', !autoStart)"
+                >
+                  <span
+                    class="block h-5 w-5 rounded-full bg-white transition-transform"
+                    :style="{ transform: autoStart ? 'translateX(20px)' : '' }"
+                  />
+                </button>
+              </div>
+
+              <div v-if="match('网络代理')" class="flex items-center justify-between">
+                <div>
+                  <div class="text-[14px] font-medium">网络代理</div>
+                  <div class="mt-0.5 text-[12px]" style="color: var(--muted)">
+                    网络异常时可切换连接方式，保存后立即生效
+                  </div>
+                </div>
+                <select
+                  v-model="proxyMode"
+                  class="rounded-lg border px-3 py-1.5 text-[12px] outline-none"
+                  style="background: var(--bg); border-color: var(--border)"
+                >
+                  <option value="system">系统代理</option>
+                  <option value="direct">直接连接</option>
+                  <option value="custom">自定义代理</option>
+                </select>
+              </div>
+              <div v-if="proxyMode === 'custom' && match('网络代理')" class="flex items-center justify-between">
+                <span class="text-[12px]" style="color: var(--muted)">代理地址</span>
+                <input
+                  v-model="proxyUrl"
+                  placeholder="http://127.0.0.1:7890"
+                  class="h-8 w-[260px] rounded-lg border px-2.5 text-[12px] outline-none"
+                  style="background: var(--bg); border-color: var(--border)"
+                />
+              </div>
+
+              <div v-if="match('完全访问')" class="flex items-center justify-between">
+                <div>
+                  <div class="text-[14px] font-medium">允许完全访问</div>
+                  <div class="mt-0.5 text-[12px]" style="color: var(--muted)">
+                    常规工具免确认；高危命令始终需显式确认
+                  </div>
+                </div>
+                <button
+                  class="rounded-full px-2.5 py-0.5 text-[11px] font-medium text-white"
+                  :style="{ background: config.fullAccess === true ? 'var(--danger)' : 'var(--muted)' }"
+                  @click="emit('toggleFullAccess')"
+                >{{ config.fullAccess === true ? '已开启' : '已关闭' }}</button>
+              </div>
+            </div>
+          </template>
+
+          <!-- 模型 -->
+          <template v-else-if="active === 'model'">
+            <h2 class="mb-4 text-[14px] font-semibold" style="color: var(--muted)">模型</h2>
+            <div class="flex flex-col gap-4">
+              <label class="flex flex-col gap-1.5">
+                <span class="text-[12px]" style="color: var(--muted)">接口地址（OpenAI 兼容）</span>
+                <input
+                  v-model="baseUrl"
+                  class="h-9 rounded-lg border px-3 text-[13px] outline-none focus:border-[var(--brand)]"
+                  style="background: var(--bg); border-color: var(--border)"
+                  placeholder="https://api.deepseek.com"
+                />
+              </label>
+              <label class="flex flex-col gap-1.5">
+                <span class="text-[12px]" style="color: var(--muted)">
+                  API Key（留空保持当前值，当前：{{ String(config.apiKey || '未设置') }}）
+                </span>
+                <input
+                  v-model="apiKey"
+                  type="password"
+                  class="h-9 rounded-lg border px-3 text-[13px] outline-none focus:border-[var(--brand)]"
+                  style="background: var(--bg); border-color: var(--border)"
+                  placeholder="sk-..."
+                />
+              </label>
+              <label class="flex flex-col gap-1.5">
+                <span class="text-[12px]" style="color: var(--muted)">默认模型</span>
+                <input
+                  v-model="model"
+                  class="h-9 rounded-lg border px-3 text-[13px] outline-none focus:border-[var(--brand)]"
+                  style="background: var(--bg); border-color: var(--border)"
+                  placeholder="deepseek-chat"
+                />
+              </label>
+              <div class="flex flex-col gap-2">
+                <div class="flex items-center justify-between">
+                  <span class="text-[12px]" style="color: var(--muted)">模型列表（点击设为默认，可排序）</span>
+                  <button
+                    class="flex h-7 items-center gap-1 rounded-lg border px-2.5 text-[12px] hover:bg-[var(--hover)] disabled:opacity-50"
+                    style="border-color: var(--border); color: var(--brand)"
+                    :disabled="fetching"
+                    @click="fetchModels"
+                  >
+                    <RefreshCw :size="12" :class="fetching ? 'animate-spin' : ''" />
+                    一键获取模型
+                  </button>
+                </div>
+                <div
+                  class="max-h-[180px] overflow-y-auto rounded-lg border p-1"
+                  style="background: var(--bg); border-color: var(--border)"
+                >
+                  <div
+                    v-for="(m, idx) in sortedModels"
+                    :key="m"
+                    class="group flex h-[30px] items-center gap-1.5 rounded-md px-2 text-[12px] hover:bg-[var(--hover)]"
+                  >
+                    <button class="min-w-0 flex-1 truncate text-left" @click="chooseModel(m)">{{ m }}</button>
+                    <Check v-if="m === currentModel" :size="12" style="color: var(--ok)" />
+                    <button
+                      class="hidden p-0.5 group-hover:block disabled:opacity-30"
+                      style="color: var(--muted)"
+                      :disabled="idx === 0"
+                      @click="move(idx, -1)"
+                    ><ArrowUp :size="11" /></button>
+                    <button
+                      class="hidden p-0.5 group-hover:block disabled:opacity-30"
+                      style="color: var(--muted)"
+                      :disabled="idx === sortedModels.length - 1"
+                      @click="move(idx, 1)"
+                    ><ArrowDown :size="11" /></button>
+                  </div>
+                  <div v-if="!sortedModels.length" class="py-3 text-center text-[12px]" style="color: var(--muted)">
+                    尚无模型，点「一键获取模型」拉取
+                  </div>
+                </div>
+              </div>
+            </div>
+          </template>
+
+          <!-- 更新 -->
+          <template v-else-if="active === 'update'">
+            <h2 class="mb-4 text-[14px] font-semibold" style="color: var(--muted)">更新</h2>
+            <div class="flex flex-col gap-4">
+              <div class="flex items-center justify-between">
+                <div>
+                  <div class="text-[14px] font-medium">检查更新</div>
+                  <div class="mt-0.5 text-[12px]" style="color: var(--muted)">
+                    从 GitHub Releases 检查新版本
+                  </div>
+                </div>
+                <button
+                  class="flex h-8 items-center gap-1 rounded-lg px-3 text-[12px] font-medium text-white"
+                  style="background: var(--brand)"
+                  @click="emit('checkUpdate')"
+                >
+                  <Download :size="12" /> 手动检查更新
+                </button>
+              </div>
+              <div class="rounded-lg border p-3 text-[12px]" style="border-color: var(--border); color: var(--muted)">
+                启动时按 autoUpdate* 配置自动检查；发现新版本会提示「立即更新 / 稍后」，静默模式下自动下载安装。更新包经 Ed25519 签名校验。
+              </div>
+            </div>
+          </template>
+
+          <!-- 关于 -->
+          <template v-else>
+            <h2 class="mb-4 text-[14px] font-semibold" style="color: var(--muted)">关于</h2>
+            <div class="flex flex-col gap-4">
+              <div class="flex items-center justify-between">
+                <div>
+                  <div class="text-[14px] font-medium">桌面宠物</div>
+                  <div class="mt-0.5 text-[12px]" style="color: var(--muted)">
+                    Ctrl+Alt+P 召唤，右键可调整尺寸与透明度
+                  </div>
+                </div>
+                <button
+                  class="rounded-full px-2.5 py-0.5 text-[11px] font-medium text-white"
+                  :style="{ background: petEnabled ? 'var(--brand)' : 'var(--muted)' }"
+                  @click="emit('togglePet')"
+                >{{ petEnabled ? '已开启' : '已关闭' }}</button>
+              </div>
+              <div class="flex items-center justify-between text-[12px]">
+                <span style="color: var(--muted)">配置与数据目录</span>
+                <span class="max-w-[420px] truncate" :title="configDir">{{ configDir }}</span>
+              </div>
+              <div class="flex items-center justify-between text-[12px]">
+                <span style="color: var(--muted)">版本</span>
+                <span>v2.7.0 · Rust / Tauri v2</span>
+              </div>
+            </div>
+          </template>
+
+          <div v-if="error" class="mt-4 text-[12px]" style="color: var(--danger)">{{ error }}</div>
+        </div>
+
+        <div
+          class="flex items-center justify-end gap-2 border-t px-7 py-3"
           style="border-color: var(--border)"
-          @click="emit('close')"
-        >取消</button>
-        <button
-          class="h-8 rounded-lg px-4 text-[13px] font-medium text-white disabled:opacity-50"
-          style="background: var(--brand)"
-          :disabled="saving"
-          @click="save"
-        >保存</button>
+        >
+          <button
+            class="h-8 rounded-lg border px-4 text-[13px] hover:bg-[var(--hover)]"
+            style="border-color: var(--border)"
+            @click="emit('close')"
+          >取消</button>
+          <button
+            class="h-8 rounded-lg px-4 text-[13px] font-medium text-white disabled:opacity-50"
+            style="background: var(--brand)"
+            :disabled="saving"
+            @click="save"
+          >保存</button>
+        </div>
       </div>
     </div>
   </div>

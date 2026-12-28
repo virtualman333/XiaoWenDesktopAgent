@@ -21,6 +21,7 @@ pub fn run() -> Result<(), String> {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_opener::init())
         .manage(AppState::new()?)
         .setup(|app| {
             let handle = app.handle().clone();
@@ -31,6 +32,13 @@ pub fn run() -> Result<(), String> {
                     Arc::clone(&state.hotkey_error),
                 )
             };
+            crate::core::llm::set_proxy(
+                crate::core::config::str_of(&cfg, "proxyMode"),
+                crate::core::config::str_of(&cfg, "proxyUrl"),
+            );
+            crate::platform::system::apply_power_state(
+                crate::core::config::bool_of(&cfg, "preventSleep", true),
+            );
             if let Err(e) = platform::tray::SystemBridge::spawn(cfg, handle, hotkey_slot) {
                 eprintln!("[xiaowen] {e}");
             }
@@ -40,6 +48,7 @@ pub fn run() -> Result<(), String> {
             commands::bootstrap,
             commands::get_config_dir,
             commands::pick_directory,
+            commands::open_external,
             commands::enhance_prompt,
             commands::get_health,
             commands::set_config,

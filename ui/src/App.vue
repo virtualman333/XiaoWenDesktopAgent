@@ -6,6 +6,7 @@ import Sidebar from './components/Sidebar.vue'
 import Conversation from './components/Conversation.vue'
 import SettingsModal from './components/SettingsModal.vue'
 import UpdateBanner from './components/UpdateBanner.vue'
+import LinkViewer from './components/LinkViewer.vue'
 import {
   api,
   onChatDelta,
@@ -64,6 +65,17 @@ const pending = ref<PasteAttachment[]>([])
 const status = ref('就绪')
 const health = ref('')
 const settingsOpen = ref(false)
+const linkUrl = ref<string | null>(null)
+const CHAT_FONT_SIZES = [13, 14, 15, 16, 18, 20]
+
+watch(
+  () => config.value.fontSize,
+  (v) => {
+    const idx = Math.min(6, Math.max(1, typeof v === 'number' ? v : 2)) - 1
+    document.documentElement.style.setProperty('--chat-font-size', `${CHAT_FONT_SIZES[idx]}px`)
+  },
+  { immediate: true },
+)
 const updateInfo = ref<{ version: string; body?: string } | null>(null)
 const updateInstalling = ref(false)
 const updatePercent = ref(0)
@@ -425,6 +437,18 @@ async function togglePet() {
   status.value = visible ? '桌面宠物已隐藏' : '桌面宠物已显示（Ctrl+Alt+P 召唤）'
 }
 
+async function onOpenLink(url: string) {
+  if (config.value.linkOpenMode === 'system') {
+    try {
+      await api.openExternal(url)
+    } catch (e) {
+      status.value = String(e)
+    }
+  } else {
+    linkUrl.value = url
+  }
+}
+
 // ---- Agent 工具确认 ----
 async function approveTool(req: ToolRequestPayload, ok: boolean) {
   toolRequests.value = toolRequests.value.filter((x) => x !== req)
@@ -698,6 +722,7 @@ function removeAttachment(idx: number) {
       @move-queue-task="moveQueueTask"
       @promote-interrupt="promoteInterrupt"
       @clear-queue="clearQueue"
+      @open-link="onOpenLink"
       @toggle-theme="dark = !dark"
       @hint="status = $event"
     />
@@ -728,5 +753,6 @@ function removeAttachment(idx: number) {
       @install="installUpdate"
       @dismiss="dismissUpdate"
     />
+    <LinkViewer :url="linkUrl" @close="linkUrl = null" />
   </div>
 </template>

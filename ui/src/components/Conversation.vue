@@ -45,6 +45,7 @@ const emit = defineEmits<{
   moveQueueTask: [id: string, delta: number]
   promoteInterrupt: [id: string]
   clearQueue: []
+  openLink: [url: string]
   toggleTheme: []
   hint: [text: string]
 }>()
@@ -118,6 +119,7 @@ watch(
             :message="m"
             :streaming="streaming && m.id === session.messages.at(-1)?.id"
             :queued="queue.some((t) => t.assistantMessageId === m.id)"
+            @open-link="emit('openLink', $event)"
           />
         </div>
 

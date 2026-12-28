@@ -7,6 +7,7 @@
 //!   - 思维链不进正文，但要能推给界面显示「还在思考」
 
 use futures_util::StreamExt;
+use std::sync::Mutex;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -58,6 +59,33 @@ impl ChatMessage {
     }
 }
 
+static PROXY_MODE: Mutex<String> = Mutex::new(String::new());
+static PROXY_URL: Mutex<String> = Mutex::new(String::new());
+
+/// 由配置层调用：system（系统代理）/ direct（直连）/ custom（自定义地址）。
+pub fn set_proxy(mode: &str, url: &str) {
+    *PROXY_MODE.lock().unwrap_or_else(|e| e.into_inner()) = mode.to_string();
+    *PROXY_URL.lock().unwrap_or_else(|e| e.into_inner()) = url.to_string();
+}
+
+fn build_client() -> Result<reqwest::Client, String> {
+    let mode = PROXY_MODE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let url = PROXY_URL.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut b = reqwest::Client::builder().connect_timeout(Duration::from_secs(15));
+    match mode.as_str() {
+        "direct" => {
+            b = b.no_proxy();
+        }
+        "custom" if !url.trim().is_empty() => {
+            let proxy = reqwest::Proxy::all(url.trim()).map_err(|e| format!("代理地址无效：{e}"))?;
+            b = b.proxy(proxy);
+        }
+        "" | "system" => {} // system：reqwest system-proxy 特性自动读取系统代理
+        _ => {}
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
 pub fn normalize_base_url(base: &str) -> String {
     let mut u = base.trim().trim_end_matches('/').to_string();
     if let Some(stripped) = u.strip_suffix("/chat/completions") {
@@ -99,10 +127,7 @@ pub async fn fetch_models(base_url: &str, api_key: &str) -> Result<Vec<String>, 
     if api_key.is_empty() {
         return Err("API Key 为空".into());
     }
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = build_client()?;
     let mut last_err = String::new();
     for url in model_urls(&root) {
         let res = client
@@ -316,10 +341,7 @@ where
         return Err("模型名为空".into());
     }
 
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = build_client()?;
     let mut payload = json!({
         "model": model,
         "messages": messages,

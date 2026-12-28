@@ -1,13 +1,14 @@
 //! Tauri v2 命令与事件契约：Rust 持有配置与网络，前端只持有视图状态。
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_opener::OpenerExt;
 use tokio::sync::oneshot;
 
 use crate::core::clipboard::{PasteAttachment, read_paste_attachments};
@@ -159,6 +160,14 @@ pub fn pick_directory() -> Option<String> {
         .map(|p| p.to_string_lossy().into_owned())
 }
 
+#[tauri::command]
+pub fn open_external(app: AppHandle, url: String) -> Result<(), String> {
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err("仅支持打开 http/https 链接".into());
+    }
+    app.opener().open_url(url, None::<String>).map_err(|e| e.to_string())
+}
+
 /// 增强提示词：把草稿改写为清晰、具体、可执行的任务描述。
 #[tauri::command]
 pub async fn enhance_prompt(
@@ -238,8 +247,23 @@ pub fn set_config(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .save(&cfg)?;
+    apply_runtime_settings(&cfg, patch_obj)?;
     *state.cfg.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
     Ok(state.bootstrap())
+}
+
+/// 配置落盘后立即生效的系统项：防休眠、代理、开机自启。
+fn apply_runtime_settings(cfg: &Value, patch: &Map<String, Value>) -> Result<(), String> {
+    if patch.contains_key("preventSleep") {
+        crate::platform::system::apply_power_state(bool_of(cfg, "preventSleep", true));
+    }
+    if patch.contains_key("proxyMode") || patch.contains_key("proxyUrl") {
+        llm::set_proxy(str_of(cfg, "proxyMode"), str_of(cfg, "proxyUrl"));
+    }
+    if patch.contains_key("autoStart") {
+        crate::platform::system::set_auto_start(bool_of(cfg, "autoStart", false))?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
