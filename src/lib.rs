@@ -48,6 +48,7 @@ pub fn run() -> Result<(), String> {
         })
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap,
+            commands::get_config_dir,
             commands::get_health,
             commands::set_config,
             commands::select_model,
@@ -56,6 +57,7 @@ pub fn run() -> Result<(), String> {
             commands::save_workspace_state,
             commands::append_chat_history,
             commands::stop_chat,
+            commands::reset_streaming,
             commands::send_chat,
         ])
         .run(tauri::generate_context!())

@@ -19,7 +19,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// 配置目录：与旧版 Electron `app.getPath('userData')` 对齐。
+/// 配置目录：放在用户主目录下 `~/小问助手`（用户工作目录，可见、便于备份）。
 /// 支持 `XIAOWEN_CONFIG_DIR` 覆盖（测试 / 便携版用）。
 pub fn app_data_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("XIAOWEN_CONFIG_DIR")
@@ -27,12 +27,22 @@ pub fn app_data_dir() -> PathBuf {
     {
         return PathBuf::from(dir);
     }
-    if let Ok(appdata) = std::env::var("APPDATA")
-        && !appdata.trim().is_empty()
-    {
-        return PathBuf::from(appdata).join("小问助手");
+    if let Some(home) = home_dir() {
+        return home.join("小问助手");
     }
     PathBuf::from(".")
+}
+
+/// Windows 优先 USERPROFILE，其余平台回退 HOME / directories::UserDirs。
+pub fn home_dir() -> Option<PathBuf> {
+    for key in ["USERPROFILE", "HOME"] {
+        if let Ok(dir) = std::env::var(key)
+            && !dir.trim().is_empty()
+        {
+            return Some(PathBuf::from(dir));
+        }
+    }
+    directories::UserDirs::new().map(|u| u.home_dir().to_path_buf())
 }
 
 /// 旧版 DEFAULT_CONFIG 的完整键集合 + 默认值（唯一来源）。

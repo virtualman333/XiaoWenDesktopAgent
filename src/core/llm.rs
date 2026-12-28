@@ -196,6 +196,7 @@ where
     }
 
     let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
         .build()
         .map_err(|e| e.to_string())?;
     let payload = json!({

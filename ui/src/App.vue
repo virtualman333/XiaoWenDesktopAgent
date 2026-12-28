@@ -87,6 +87,7 @@ const streaming = computed(() => activeTask.value?.sessionId === activeSession.v
 
 let unsubscribers: Array<() => void> = []
 let saveTimer: number | undefined
+const retriedTasks = new Set<string>()
 
 function persistSoon() {
   if (saveTimer) clearTimeout(saveTimer)
@@ -166,6 +167,7 @@ function applyBootstrap(b: Bootstrap) {
 
 onMounted(async () => {
   ensureActiveSession()
+  void api.resetStreaming().catch(() => {})
   try {
     applyBootstrap(await api.bootstrap())
     if (status.value === '就绪') await refreshModels(true)
@@ -441,13 +443,19 @@ function pump() {
 
 function handleLocalFailure(task: QueuedTask, err: string) {
   if (activeTask.value?.id !== task.id) return
+  activeTask.value = null
+  // 后端 streaming 标志残留时复位并自动重试一次，避免队列连锁失败
+  if (err.includes('正在生成中') && !retriedTasks.has(task.id)) {
+    retriedTasks.add(task.id)
+    void api.resetStreaming().finally(() => pump())
+    return
+  }
   const s = allSessions.value.find((x) => x.id === task.sessionId)
   const msg = s?.messages.find((m) => m.id === task.assistantMessageId)
   if (msg && !msg.text) {
     msg.text = `请求失败：${err}`
     msg.error = true
   }
-  activeTask.value = null
   status.value = err
   pump()
 }

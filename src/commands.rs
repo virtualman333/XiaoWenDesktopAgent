@@ -17,8 +17,9 @@ use crate::core::llm::{self, ChatCallbacks, ChatMessage, ContentPart};
 pub struct AppState {
     pub store: Mutex<ConfigStore>,
     pub cfg: Mutex<Value>,
-    pub cancel: Arc<AtomicBool>,
-    pub streaming: AtomicBool,
+    /// 当前任务的独立取消标志；停止或复位后立即释放，旧任务不会误伤新任务
+    pub cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    pub streaming: Arc<AtomicBool>,
     pub models: Mutex<Vec<String>>,
     pub hotkey_error: Arc<Mutex<Option<String>>>,
 }
@@ -31,8 +32,8 @@ impl AppState {
         Ok(Self {
             store: Mutex::new(store),
             cfg: Mutex::new(cfg),
-            cancel: Arc::new(AtomicBool::new(false)),
-            streaming: AtomicBool::new(false),
+            cancel: Arc::new(Mutex::new(None)),
+            streaming: Arc::new(AtomicBool::new(false)),
             models,
             hotkey_error: Arc::new(Mutex::new(None)),
         })
@@ -112,6 +113,11 @@ const SECRET_KEYS: [&str; 4] = ["apiKey", "asrApiKey", "ttsApiKey", "ttsOpenaiKe
 #[tauri::command]
 pub fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> {
     Ok(state.bootstrap())
+}
+
+#[tauri::command]
+pub fn get_config_dir() -> String {
+    config::app_data_dir().to_string_lossy().into_owned()
 }
 
 #[tauri::command]
@@ -229,8 +235,22 @@ pub fn save_workspace_state(
 
 #[tauri::command]
 pub fn stop_chat(state: State<'_, AppState>) -> Result<(), String> {
-    state.cancel.store(true, Ordering::Relaxed);
+    cancel_current(&state);
     Ok(())
+}
+
+/// 前端启动或遇到「正在生成中」残留时复位流式状态。
+#[tauri::command]
+pub fn reset_streaming(state: State<'_, AppState>) -> Result<(), String> {
+    cancel_current(&state);
+    Ok(())
+}
+
+fn cancel_current(state: &AppState) {
+    if let Some(c) = state.cancel.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        c.store(true, Ordering::Relaxed);
+    }
+    state.streaming.store(false, Ordering::Release);
 }
 
 #[tauri::command]
@@ -243,9 +263,17 @@ pub async fn send_chat(
     messages: Vec<UiChatMessage>,
     attachments: Vec<PasteAttachment>,
 ) -> Result<(), String> {
-    if state.streaming.load(Ordering::Relaxed) {
+    // 原子占位，避免并发请求同时进入；任何失败路径都要释放占位
+    if state
+        .streaming
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
         return Err("正在生成中".into());
     }
+    let release_on_error = || {
+        cancel_current(&state);
+    };
     let (base, api_key, model, user_system) = {
         let cfg = state.cfg.lock().unwrap_or_else(|e| e.into_inner());
         (
@@ -256,9 +284,11 @@ pub async fn send_chat(
         )
     };
     if api_key.is_empty() || api_key.contains("***") {
+        release_on_error();
         return Err("请先在设置里配置 API Key".into());
     }
     if messages.is_empty() {
+        release_on_error();
         return Err("消息不能为空".into());
     }
 
@@ -295,9 +325,10 @@ pub async fn send_chat(
         last.content = parts;
     }
 
-    state.cancel.store(false, Ordering::Relaxed);
-    state.streaming.store(true, Ordering::Relaxed);
-    let cancel = Arc::clone(&state.cancel);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_slot = Arc::clone(&state.cancel);
+    *cancel_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&cancel));
+    let streaming = Arc::clone(&state.streaming);
     let sent_at = Instant::now();
     let sid = session_id;
     let tid = task_id;
@@ -337,7 +368,7 @@ pub async fn send_chat(
             &model,
             &payload,
             &mut callbacks,
-            cancel,
+            Arc::clone(&cancel),
             std::time::Duration::from_secs(60),
         )
         .await;
@@ -355,6 +386,12 @@ pub async fn send_chat(
                 elapsed_ms: sent_at.elapsed().as_millis() as u64,
             },
         );
+        // 仅当槽位里仍是本任务时才释放占位，避免误清后续任务
+        let mut slot = cancel_slot.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
+            *slot = None;
+            streaming.store(false, Ordering::Release);
+        }
     });
     Ok(())
 }

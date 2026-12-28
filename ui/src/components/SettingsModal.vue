@@ -18,15 +18,17 @@ const apiKey = ref('')
 const model = ref('')
 const error = ref('')
 const saving = ref(false)
+const configDir = ref('')
 
 watch(
   () => props.open,
-  (v) => {
+  async (v) => {
     if (!v) return
     baseUrl.value = String(props.config.apiBaseUrl ?? '')
     apiKey.value = ''
     model.value = String(props.config.model ?? '')
     error.value = ''
+    configDir.value = await api.getConfigDir().catch(() => '')
   },
 )
 
@@ -104,6 +106,9 @@ async function save() {
         </label>
       </div>
 
+      <div v-if="configDir" class="mt-4 text-[11px]" style="color: var(--muted)">
+        配置与数据目录：{{ configDir }}
+      </div>
       <div v-if="error" class="mt-3 text-[12px]" style="color: var(--danger)">{{ error }}</div>
 
       <div class="mt-6 flex justify-end gap-2">

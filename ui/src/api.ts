@@ -14,6 +14,7 @@ import type {
 
 export const api = {
   bootstrap: () => invoke<Bootstrap>('bootstrap'),
+  getConfigDir: () => invoke<string>('get_config_dir'),
   getHealth: () => invoke<string>('get_health'),
   setConfig: (patch: Record<string, unknown>) =>
     invoke<Bootstrap>('set_config', { patch }),
@@ -49,6 +50,7 @@ export const api = {
   appendHistory: (entry: Record<string, unknown>) =>
     invoke<void>('append_chat_history', { entry }),
   stopChat: () => invoke<void>('stop_chat'),
+  resetStreaming: () => invoke<void>('reset_streaming'),
   sendChat: (
     sessionId: string,
     taskId: string,

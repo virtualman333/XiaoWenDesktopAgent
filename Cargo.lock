@@ -4987,7 +4987,7 @@ dependencies = [
 
 [[package]]
 name = "xiaowen-rust"
-version = "2.3.0"
+version = "2.3.1"
 dependencies = [
  "arboard",
  "base64 0.22.1",
