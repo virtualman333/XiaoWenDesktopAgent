@@ -1,0 +1,330 @@
+//! Tauri v2 命令与事件契约：Rust 持有配置与网络，前端只持有视图状态。
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+use tauri::{AppHandle, Emitter, State};
+
+use crate::core::clipboard::{PasteAttachment, read_paste_attachments};
+use crate::core::config::{
+    self, ConfigStore, resolve_key_patch, sanitize, str_of,
+};
+use crate::core::llm::{self, ChatCallbacks, ChatMessage, ContentPart};
+
+pub struct AppState {
+    pub store: Mutex<ConfigStore>,
+    pub cfg: Mutex<Value>,
+    pub cancel: Arc<AtomicBool>,
+    pub streaming: AtomicBool,
+    pub models: Mutex<Vec<String>>,
+    pub hotkey_error: Arc<Mutex<Option<String>>>,
+}
+
+impl AppState {
+    pub fn new() -> Result<Self, String> {
+        let mut store = ConfigStore::new(config::app_data_dir());
+        let cfg = store.load();
+        let models = Mutex::new(vec![str_of(&cfg, "model").to_string()]);
+        Ok(Self {
+            store: Mutex::new(store),
+            cfg: Mutex::new(cfg),
+            cancel: Arc::new(AtomicBool::new(false)),
+            streaming: AtomicBool::new(false),
+            models,
+            hotkey_error: Arc::new(Mutex::new(None)),
+        })
+    }
+
+    fn bootstrap(&self) -> Bootstrap {
+        let cfg = self.cfg.lock().unwrap_or_else(|e| e.into_inner());
+        let health = self
+            .store
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .health()
+            .describe();
+        let models = self.models.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let api_key = str_of(&cfg, "apiKey");
+        Bootstrap {
+            config: sanitize(&cfg),
+            health,
+            models,
+            streaming: self.streaming.load(Ordering::Relaxed),
+            hotkey_error: self
+                .hotkey_error
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+            api_key_set: !api_key.is_empty() && !api_key.contains("***"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Bootstrap {
+    pub config: Value,
+    pub health: String,
+    pub models: Vec<String>,
+    pub streaming: bool,
+    pub hotkey_error: Option<String>,
+    pub api_key_set: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiChatMessage {
+    pub role: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeltaPayload {
+    pub session_id: String,
+    pub delta: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReasoningPayload {
+    pub session_id: String,
+    pub chars: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DonePayload {
+    pub session_id: String,
+    pub ok: bool,
+    pub text: String,
+    pub elapsed_ms: u64,
+}
+
+const SECRET_KEYS: [&str; 4] = ["apiKey", "asrApiKey", "ttsApiKey", "ttsOpenaiKey"];
+
+#[tauri::command]
+pub fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> {
+    Ok(state.bootstrap())
+}
+
+#[tauri::command]
+pub fn get_health(state: State<'_, AppState>) -> String {
+    state
+        .store
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .health()
+        .describe()
+}
+
+/// 浅合并配置补丁；打码 Key 与 `__KEEP__` 占位不会覆盖真实 Key。
+#[tauri::command]
+pub fn set_config(
+    state: State<'_, AppState>,
+    patch: Value,
+) -> Result<Bootstrap, String> {
+    let Some(patch_obj) = patch.as_object() else {
+        return Err("配置补丁必须是对象".into());
+    };
+    let mut cfg = state.cfg.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    for (k, v) in patch_obj {
+        let value = if SECRET_KEYS.contains(&k.as_str())
+            && let Some(patch_str) = v.as_str()
+        {
+            let cur = str_of(&cfg, k);
+            Value::String(resolve_key_patch(patch_str, cur))
+        } else {
+            v.clone()
+        };
+        cfg[k.clone()] = value;
+    }
+    state
+        .store
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .save(&cfg)?;
+    *state.cfg.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
+    Ok(state.bootstrap())
+}
+
+#[tauri::command]
+pub fn select_model(state: State<'_, AppState>, model: String) -> Result<Bootstrap, String> {
+    let model = model.trim().to_string();
+    if model.is_empty() {
+        return Err("模型名不能为空".into());
+    }
+    let mut cfg = state.cfg.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    cfg["model"] = Value::String(model);
+    state
+        .store
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .save(&cfg)?;
+    *state.cfg.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
+    Ok(state.bootstrap())
+}
+
+#[tauri::command]
+pub async fn refresh_models(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, String> {
+    let (base, key) = {
+        let cfg = state.cfg.lock().unwrap_or_else(|e| e.into_inner());
+        (str_of(&cfg, "apiBaseUrl").to_string(), str_of(&cfg, "apiKey").to_string())
+    };
+    if key.is_empty() || key.contains("***") {
+        return Err("API Key 为空".into());
+    }
+    let list = llm::fetch_models(&base, &key).await?;
+    *state.models.lock().unwrap_or_else(|e| e.into_inner()) = list.clone();
+    let _ = app.emit("models-updated", &list);
+    Ok(list)
+}
+
+#[tauri::command]
+pub fn read_clipboard_attachments() -> Result<Vec<PasteAttachment>, String> {
+    Ok(read_paste_attachments())
+}
+
+/// 追加对话记录到 config.json 的 history（与旧版字段兼容）。
+#[tauri::command]
+pub fn append_chat_history(state: State<'_, AppState>, entry: Value) -> Result<(), String> {
+    let mut cfg = state.cfg.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    config::append_history(&mut cfg, entry);
+    state
+        .store
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .save(&cfg)?;
+    *state.cfg.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn stop_chat(state: State<'_, AppState>) -> Result<(), String> {
+    state.cancel.store(true, Ordering::Relaxed);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn send_chat(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+    messages: Vec<UiChatMessage>,
+    attachments: Vec<PasteAttachment>,
+) -> Result<(), String> {
+    if state.streaming.load(Ordering::Relaxed) {
+        return Err("正在生成中".into());
+    }
+    let (base, api_key, model) = {
+        let cfg = state.cfg.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            str_of(&cfg, "apiBaseUrl").to_string(),
+            str_of(&cfg, "apiKey").to_string(),
+            str_of(&cfg, "model").to_string(),
+        )
+    };
+    if api_key.is_empty() || api_key.contains("***") {
+        return Err("请先在设置里配置 API Key".into());
+    }
+    if messages.is_empty() {
+        return Err("消息不能为空".into());
+    }
+
+    let mut payload: Vec<ChatMessage> = messages
+        .iter()
+        .rev()
+        .take(20)
+        .rev()
+        .filter(|m| !m.text.trim().is_empty())
+        .map(|m| ChatMessage::text(&m.role, &m.text))
+        .collect();
+    let mut note = String::new();
+    if !attachments.is_empty()
+        && let Some(last) = payload.last_mut()
+        && last.role == "user"
+    {
+        let mut parts = vec![ContentPart::Text(last_text(&last.content))];
+        for a in &attachments {
+            match a {
+                PasteAttachment::Image { data_url, .. } => {
+                    parts.push(ContentPart::Image(data_url.clone()));
+                }
+                PasteAttachment::Video { name, .. } => {
+                    note.push_str(&format!("\n[附视频：{name}]"));
+                }
+            }
+        }
+        if let Some(ContentPart::Text(t)) = parts.first_mut() {
+            t.push_str(&note);
+        }
+        last.content = parts;
+    }
+
+    state.cancel.store(false, Ordering::Relaxed);
+    state.streaming.store(true, Ordering::Relaxed);
+    let cancel = Arc::clone(&state.cancel);
+    let sent_at = Instant::now();
+    let sid = session_id;
+
+    tokio::spawn(async move {
+        let delta_app = app.clone();
+        let reason_app = app.clone();
+        let sid_delta = sid.clone();
+        let sid_reason = sid.clone();
+        let mut callbacks = ChatCallbacks {
+            on_delta: move |d: &str| {
+                let _ = delta_app.emit(
+                    "chat-delta",
+                    DeltaPayload { session_id: sid_delta.clone(), delta: d.to_string() },
+                );
+            },
+            on_reasoning: move |chars: usize| {
+                let _ = reason_app.emit(
+                    "chat-reasoning",
+                    ReasoningPayload { session_id: sid_reason.clone(), chars },
+                );
+            },
+        };
+        let result = llm::stream_chat(
+            &base,
+            &api_key,
+            &model,
+            &payload,
+            &mut callbacks,
+            cancel,
+            std::time::Duration::from_secs(60),
+        )
+        .await;
+        let (ok, text) = match result {
+            Ok(t) => (true, t),
+            Err(e) => (false, e),
+        };
+        let _ = app.emit(
+            "chat-done",
+            DonePayload {
+                session_id: sid,
+                ok,
+                text,
+                elapsed_ms: sent_at.elapsed().as_millis() as u64,
+            },
+        );
+    });
+    Ok(())
+}
+
+fn last_text(parts: &[ContentPart]) -> String {
+    parts
+        .iter()
+        .find_map(|p| match p {
+            ContentPart::Text(t) => Some(t.clone()),
+            ContentPart::Image(_) => None,
+        })
+        .unwrap_or_else(|| "看看这个附件".into())
+}

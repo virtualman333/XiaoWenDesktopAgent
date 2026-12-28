@@ -1,0 +1,7 @@
+/target/
+/gen/
+/node_modules/
+/.qa-config/
+/ui/node_modules/
+/ui/dist/
+*.bad-*

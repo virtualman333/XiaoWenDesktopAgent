@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "小问助手默认权限",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

@@ -1,0 +1,79 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import MarkdownIt from 'markdown-it'
+import { Film, Loader2 } from '@lucide/vue'
+import type { ChatMessageUi } from '../types'
+
+const props = defineProps<{
+  message: ChatMessageUi
+  streaming: boolean
+}>()
+
+const md = new MarkdownIt({ html: false, linkify: true, breaks: true })
+const rendered = computed(() => md.render(props.message.text || ''))
+</script>
+
+<template>
+  <div v-if="message.role === 'assistant'" class="w-full">
+    <div class="mb-2.5 flex items-center gap-2.5">
+      <span
+        class="flex h-[26px] w-[26px] items-center justify-center rounded-full text-[12px] font-semibold text-white"
+        style="background: var(--brand)"
+      >问</span>
+      <span class="text-[13px] font-semibold">小问</span>
+      <span v-if="message.elapsedMs" class="text-[11px]" style="color: var(--muted)">
+        已处理 {{ Math.max(1, Math.round(message.elapsedMs / 1000)) }} s
+      </span>
+      <span
+        v-else-if="streaming"
+        class="flex items-center gap-1 text-[11px]"
+        style="color: var(--muted)"
+      >
+        <Loader2 :size="11" class="animate-spin" />
+        {{ message.reasoningChars ? `思考中（${message.reasoningChars} 字）` : '思考中…' }}
+      </span>
+    </div>
+
+    <div
+      v-if="!message.text && streaming"
+      class="text-[13px]"
+      style="color: var(--muted)"
+    >
+      等待模型响应…
+    </div>
+    <div
+      v-else-if="message.error"
+      class="rounded-lg px-3 py-2 text-[13px]"
+      style="color: var(--danger); background: color-mix(in srgb, var(--danger) 8%, transparent)"
+    >
+      {{ message.text }}
+    </div>
+    <div v-else class="md text-[14px]" v-html="rendered" />
+  </div>
+
+  <div
+    v-else
+    class="rounded-[12px] border px-4 py-3 text-[14px] leading-relaxed"
+    style="background: var(--user-bg); border-color: var(--border)"
+  >
+    <div class="whitespace-pre-wrap">{{ message.text }}</div>
+    <div v-if="message.attachments.length" class="mt-3 flex flex-wrap gap-2">
+      <template v-for="(a, idx) in message.attachments" :key="idx">
+        <img
+          v-if="a.kind === 'image' && a.dataUrl"
+          :src="a.dataUrl"
+          :alt="a.name"
+          class="max-h-[150px] max-w-[260px] rounded-[8px] object-contain"
+        />
+        <div
+          v-else
+          class="flex items-center gap-2 rounded-[8px] border px-3 py-2 text-[12px]"
+          style="background: var(--code-bg); border-color: var(--border)"
+        >
+          <Film :size="14" style="color: var(--brand)" />
+          <span>{{ a.name }}</span>
+        </div>
+      </template>
+    </div>
+  </div>
+</template>
