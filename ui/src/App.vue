@@ -31,6 +31,7 @@ import type {
   Bootstrap,
   ChatMessageUi,
   ChatMode,
+
   ChatSession,
   PasteAttachment,
   QueuedTask,
@@ -449,6 +450,15 @@ async function onOpenLink(url: string) {
   }
 }
 
+async function onFeedback(msg: ChatMessageUi, positive: boolean) {
+  try {
+    await api.memoryFeedback(positive, positive ? '' : msg.text)
+    status.value = positive ? '已记录正向反馈' : '已记录反馈并沉淀风格约定'
+  } catch (e) {
+    status.value = String(e)
+  }
+}
+
 // ---- Agent 工具确认 ----
 async function approveTool(req: ToolRequestPayload, ok: boolean) {
   toolRequests.value = toolRequests.value.filter((x) => x !== req)
@@ -723,6 +733,7 @@ function removeAttachment(idx: number) {
       @promote-interrupt="promoteInterrupt"
       @clear-queue="clearQueue"
       @open-link="onOpenLink"
+      @feedback="onFeedback"
       @toggle-theme="dark = !dark"
       @hint="status = $event"
     />

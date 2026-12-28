@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import {
   ArrowDown,
   ArrowUp,
+  Brain,
   Check,
   Download,
   Folder,
@@ -16,6 +17,7 @@ import {
 } from '@lucide/vue'
 import { api } from '../api'
 import { moveModel, sortModels } from '../models'
+import type { MemoryData } from '../types'
 
 const props = defineProps<{
   open: boolean
@@ -39,10 +41,11 @@ const emit = defineEmits<{
   removeWorkspaceDir: [dir: string]
 }>()
 
-type Category = 'general' | 'permission' | 'model' | 'update' | 'about'
+type Category = 'general' | 'permission' | 'memory' | 'model' | 'update' | 'about'
 const CATEGORIES: Array<{ id: Category; label: string }> = [
   { id: 'general', label: '常规' },
   { id: 'permission', label: '权限' },
+  { id: 'memory', label: '记忆与进化' },
   { id: 'model', label: '模型' },
   { id: 'update', label: '更新' },
   { id: 'about', label: '关于' },
@@ -64,6 +67,21 @@ const error = ref('')
 const saving = ref(false)
 const fetching = ref(false)
 const configDir = ref('')
+const memoryData = ref<MemoryData | null>(null)
+const memEnabled = ref(true)
+const memAutoExtract = ref(true)
+const memKind = ref<'preference' | 'profile' | 'fact' | 'lesson'>('preference')
+const memContent = ref('')
+const memError = ref('')
+
+const sortedMemories = computed(() =>
+  [...(memoryData.value?.items ?? [])].sort(
+    (a, b) => b.hits - a.hits || b.createdAt - a.createdAt,
+  ),
+)
+const totalHits = computed(() =>
+  (memoryData.value?.items ?? []).reduce((s, m) => s + m.hits, 0),
+)
 
 const sortedModels = computed(() => sortModels(props.models, modelOrder.value))
 
@@ -88,6 +106,11 @@ watch(
     query.value = ''
     active.value = 'general'
     configDir.value = await api.getConfigDir().catch(() => '')
+    memEnabled.value = c.memoryEnabled !== false
+    memAutoExtract.value = c.memoryAutoExtract !== false
+    memContent.value = ''
+    memError.value = ''
+    memoryData.value = await api.memoryList().catch(() => null)
   },
 )
 
@@ -126,6 +149,39 @@ function move(idx: number, delta: number) {
   if (next === sortedModels.value) return
   modelOrder.value = next
   void api.setConfig({ modelOrder: next }).then((b) => emit('saved', b.config)).catch(() => {})
+}
+
+watch(active, async (v) => {
+  if (v === 'memory') memoryData.value = await api.memoryList().catch(() => null)
+})
+
+async function setMemorySwitch(key: 'memoryEnabled' | 'memoryAutoExtract', value: boolean) {
+  try {
+    const boot = await api.setConfig({ [key]: value })
+    emit('saved', boot.config)
+    if (key === 'memoryEnabled') memEnabled.value = value
+    else memAutoExtract.value = value
+  } catch (e) {
+    memError.value = String(e)
+  }
+}
+
+async function addMemory() {
+  memError.value = ''
+  try {
+    memoryData.value = await api.memoryAdd(memKind.value, memContent.value)
+    memContent.value = ''
+  } catch (e) {
+    memError.value = String(e)
+  }
+}
+
+async function deleteMemory(id: string) {
+  memoryData.value = await api.memoryDelete(id).catch(() => memoryData.value)
+}
+
+async function clearMemories() {
+  memoryData.value = await api.memoryClear().catch(() => memoryData.value)
 }
 
 function chooseModel(m: string) {
@@ -209,13 +265,13 @@ async function save() {
           @click="active = c.id"
         >
           <component
-            :is="c.id === 'general' ? SlidersHorizontal : c.id === 'permission' ? Shield : c.id === 'model' ? Sparkles : c.id === 'update' ? Download : Info"
+            :is="c.id === 'general' ? SlidersHorizontal : c.id === 'permission' ? Shield : c.id === 'memory' ? Brain : c.id === 'model' ? Sparkles : c.id === 'update' ? Download : Info"
             :size="14"
           />
           <span>{{ c.label }}</span>
         </button>
 
-        <div class="mt-auto px-1 text-[11px]" style="color: var(--muted)">v2.7.0 · Rust</div>
+        <div class="mt-auto px-1 text-[11px]" style="color: var(--muted)">v2.8.0 · Rust</div>
       </aside>
 
       <!-- 右侧内容 -->
@@ -417,6 +473,125 @@ async function save() {
             </div>
           </template>
 
+          <!-- 记忆与进化 -->
+          <template v-else-if="active === 'memory'">
+            <h2 class="mb-4 text-[14px] font-semibold" style="color: var(--muted)">记忆与进化</h2>
+            <div class="flex flex-col gap-4">
+              <div v-if="match('启用记忆')" class="flex items-center justify-between">
+                <div>
+                  <div class="text-[14px] font-medium">启用记忆</div>
+                  <div class="mt-0.5 text-[12px]" style="color: var(--muted)">
+                    检索相关记忆注入对话，按命中次数自动加权
+                  </div>
+                </div>
+                <button
+                  class="h-6 w-11 rounded-full p-0.5 transition-colors"
+                  :style="{ background: memEnabled ? 'var(--ok)' : 'var(--hover)' }"
+                  @click="setMemorySwitch('memoryEnabled', !memEnabled)"
+                >
+                  <span
+                    class="block h-5 w-5 rounded-full bg-white transition-transform"
+                    :style="{ transform: memEnabled ? 'translateX(20px)' : '' }"
+                  />
+                </button>
+              </div>
+
+              <div v-if="match('自动提取')" class="flex items-center justify-between">
+                <div>
+                  <div class="text-[14px] font-medium">对话后自动提取</div>
+                  <div class="mt-0.5 text-[12px]" style="color: var(--muted)">
+                    后台从对话中沉淀用户偏好与稳定事实，不阻塞回复
+                  </div>
+                </div>
+                <button
+                  class="h-6 w-11 rounded-full p-0.5 transition-colors"
+                  :style="{ background: memAutoExtract ? 'var(--ok)' : 'var(--hover)' }"
+                  @click="setMemorySwitch('memoryAutoExtract', !memAutoExtract)"
+                >
+                  <span
+                    class="block h-5 w-5 rounded-full bg-white transition-transform"
+                    :style="{ transform: memAutoExtract ? 'translateX(20px)' : '' }"
+                  />
+                </button>
+              </div>
+
+              <div class="flex items-center gap-3 rounded-lg border px-3 py-2 text-[12px]" style="border-color: var(--border); color: var(--muted)">
+                <span>记忆 {{ sortedMemories.length }} 条</span>
+                <span>累计命中 {{ totalHits }}</span>
+                <span>赞 {{ memoryData?.positive ?? 0 }} / 踩 {{ memoryData?.negative ?? 0 }}</span>
+              </div>
+
+              <div v-if="memoryData?.styleHint" class="rounded-lg border p-2.5 text-[11px]" style="border-color: var(--border); color: var(--muted)">
+                <div class="mb-1 font-medium" style="color: var(--text)">进化出的风格约定</div>
+                <div class="whitespace-pre-wrap">{{ memoryData.styleHint }}</div>
+              </div>
+
+              <div v-if="match('手动添加') || match('记忆列表')" class="flex flex-col gap-2">
+                <div class="flex items-center justify-between">
+                  <span class="text-[12px]" style="color: var(--muted)">手动添加记忆 / 列表（按命中排序）</span>
+                  <button
+                    v-if="sortedMemories.length"
+                    class="text-[11px] hover:text-[var(--danger)]"
+                    style="color: var(--muted)"
+                    @click="clearMemories"
+                  >清空</button>
+                </div>
+                <div class="flex gap-2">
+                  <select
+                    v-model="memKind"
+                    class="h-8 rounded-lg border px-2 text-[12px] outline-none"
+                    style="background: var(--bg); border-color: var(--border)"
+                  >
+                    <option value="preference">偏好</option>
+                    <option value="profile">画像</option>
+                    <option value="fact">事实</option>
+                    <option value="lesson">经验</option>
+                  </select>
+                  <input
+                    v-model="memContent"
+                    placeholder="例如：回复尽量简洁，先给结论"
+                    class="h-8 min-w-0 flex-1 rounded-lg border px-2.5 text-[12px] outline-none focus:border-[var(--brand)]"
+                    style="background: var(--bg); border-color: var(--border)"
+                    @keydown.enter.prevent="addMemory"
+                  />
+                  <button
+                    class="flex h-8 items-center gap-1 rounded-lg px-3 text-[12px] font-medium text-white"
+                    style="background: var(--brand)"
+                    @click="addMemory"
+                  >
+                    <Plus :size="12" /> 添加
+                  </button>
+                </div>
+                <div v-if="memError" class="text-[11px]" style="color: var(--danger)">{{ memError }}</div>
+                <div
+                  class="max-h-[190px] overflow-y-auto rounded-lg border p-1"
+                  style="background: var(--bg); border-color: var(--border)"
+                >
+                  <div
+                    v-for="m in sortedMemories"
+                    :key="m.id"
+                    class="group flex items-center gap-2 rounded-md px-2 py-1.5 text-[12px] hover:bg-[var(--hover)]"
+                  >
+                    <span class="shrink-0 rounded px-1.5 py-0.5 text-[10px]" style="background: var(--hover); color: var(--muted)">
+                      {{ m.kind }}
+                    </span>
+                    <span class="min-w-0 flex-1 truncate" :title="m.content">{{ m.content }}</span>
+                    <span class="shrink-0 text-[10px]" style="color: var(--muted)">×{{ m.hits }}</span>
+                    <button
+                      class="hidden shrink-0 p-0.5 hover:text-[var(--danger)] group-hover:block"
+                      style="color: var(--muted)"
+                      title="删除"
+                      @click="deleteMemory(m.id)"
+                    ><X :size="11" /></button>
+                  </div>
+                  <div v-if="!sortedMemories.length" class="py-3 text-center text-[11px]" style="color: var(--muted)">
+                    暂无记忆，对话后会自动提取或手动添加
+                  </div>
+                </div>
+              </div>
+            </div>
+          </template>
+
           <!-- 模型 -->
           <template v-else-if="active === 'model'">
             <h2 class="mb-4 text-[14px] font-semibold" style="color: var(--muted)">模型</h2>
@@ -544,7 +719,7 @@ async function save() {
               </div>
               <div class="flex items-center justify-between text-[12px]">
                 <span style="color: var(--muted)">版本</span>
-                <span>v2.7.0 · Rust / Tauri v2</span>
+                <span>v2.8.0 · Rust / Tauri v2</span>
               </div>
             </div>
           </template>

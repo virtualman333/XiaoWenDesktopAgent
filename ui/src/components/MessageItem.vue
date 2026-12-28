@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import MarkdownIt from 'markdown-it'
-import { Film, Loader2 } from '@lucide/vue'
+import { Film, Loader2, ThumbsDown, ThumbsUp } from '@lucide/vue'
 import type { ChatMessageUi } from '../types'
 
 const props = defineProps<{
@@ -12,6 +12,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   openLink: [url: string]
+  feedback: [message: ChatMessageUi, positive: boolean]
 }>()
 
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true })
@@ -50,6 +51,20 @@ function onMdClick(e: MouseEvent) {
         {{ message.reasoningChars ? `思考中（${message.reasoningChars} 字）` : '思考中…' }}
       </span>
       <span v-else-if="queued" class="text-[11px]" style="color: var(--muted)">排队中…</span>
+      <span v-if="!streaming && !queued && message.text && !message.error" class="ml-1 flex items-center gap-0.5">
+        <button
+          class="flex h-5 w-5 items-center justify-center rounded hover:bg-[var(--hover)]"
+          style="color: var(--muted)"
+          title="有帮助（沉淀为正向反馈）"
+          @click="emit('feedback', message, true)"
+        ><ThumbsUp :size="11" /></button>
+        <button
+          class="flex h-5 w-5 items-center justify-center rounded hover:bg-[var(--hover)]"
+          style="color: var(--muted)"
+          title="没帮助（沉淀风格约定，避免类似回复）"
+          @click="emit('feedback', message, false)"
+        ><ThumbsDown :size="11" /></button>
+      </span>
     </div>
 
     <div

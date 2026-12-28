@@ -18,6 +18,7 @@ use crate::core::config::{
 use crate::core::llm::{
     self, ChatCallbacks, ChatMessage, ToolCallDelta, tool_calls_from_deltas,
 };
+use crate::core::memory;
 use crate::core::tools::{self, Risk};
 
 pub struct AppState {
@@ -144,6 +145,58 @@ const SECRET_KEYS: [&str; 4] = ["apiKey", "asrApiKey", "ttsApiKey", "ttsOpenaiKe
 #[tauri::command]
 pub fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> {
     Ok(state.bootstrap())
+}
+
+#[tauri::command]
+pub fn memory_list() -> memory::MemoryData {
+    memory::load()
+}
+
+#[tauri::command]
+pub fn memory_add(
+    state: State<'_, AppState>,
+    kind: String,
+    content: String,
+) -> Result<memory::MemoryData, String> {
+    let mut data = memory::load();
+    if !memory::add_item(&mut data, &kind, &content, "manual") {
+        return Err("内容为空、过长或与已有记忆重复".into());
+    }
+    let cfg = state.cfg.lock().unwrap_or_else(|e| e.into_inner());
+    let max = memory_max_items(&cfg);
+    memory::prune(&mut data, max);
+    memory::save(&data)?;
+    Ok(data)
+}
+
+#[tauri::command]
+pub fn memory_delete(id: String) -> Result<memory::MemoryData, String> {
+    let mut data = memory::load();
+    data.items.retain(|m| m.id != id);
+    memory::save(&data)?;
+    Ok(data)
+}
+
+#[tauri::command]
+pub fn memory_clear() -> Result<memory::MemoryData, String> {
+    let data = memory::MemoryData::default();
+    memory::save(&data)?;
+    Ok(data)
+}
+
+#[tauri::command]
+pub fn memory_feedback(positive: bool, message_text: String) -> Result<memory::MemoryData, String> {
+    let mut data = memory::load();
+    memory::record_feedback(&mut data, positive, &message_text);
+    memory::save(&data)?;
+    Ok(data)
+}
+
+fn memory_max_items(cfg: &Value) -> usize {
+    cfg.get("memoryMaxItems")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(200)
+        .clamp(10, 1000) as usize
 }
 
 #[tauri::command]
@@ -401,7 +454,7 @@ pub async fn send_chat(
     let release_on_error = || {
         cancel_current(&state);
     };
-    let (base, api_key, model, user_system, agent_on, full_access, max_turns) = {
+    let (base, api_key, model, user_system, agent_on, full_access, max_turns, memory_on, memory_auto, memory_max) = {
         let cfg = state.cfg.lock().unwrap_or_else(|e| e.into_inner());
         (
             str_of(&cfg, "apiBaseUrl").to_string(),
@@ -416,6 +469,9 @@ pub async fn send_chat(
                 .and_then(|v| v.as_i64())
                 .unwrap_or(6)
                 .clamp(1, 10) as usize,
+            bool_of(&cfg, "memoryEnabled", true),
+            bool_of(&cfg, "memoryAutoExtract", true),
+            memory_max_items(&cfg),
         )
     };
     if api_key.is_empty() || api_key.contains("***") {
@@ -438,6 +494,23 @@ pub async fn send_chat(
         for d in &workspace_dirs {
             system_text.push_str(&format!("\n- {d}"));
         }
+    }
+    // 检索相关记忆并注入 system prompt，命中计数写回实现权重进化
+    let last_user_text = messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .map(|m| m.text.clone())
+        .unwrap_or_default();
+    if memory_on {
+        let mut data = memory::load();
+        let selected = memory::select_relevant(&mut data, &last_user_text, 8);
+        let ctx = memory::system_context(&data, &selected);
+        if !ctx.is_empty() {
+            system_text.push('\n');
+            system_text.push_str(&ctx);
+        }
+        let _ = memory::save(&data);
     }
     let mut payload: Vec<Value> = vec![ChatMessage::text("system", &system_text).to_json()];
     payload.extend(
@@ -536,6 +609,17 @@ pub async fn send_chat(
                 Err(e) => (false, e),
             }
         };
+        // 后台异步提取长期记忆（不阻塞队列）
+        if memory_auto && ok && !last_user_text.trim().is_empty() && !text.trim().is_empty() {
+            let ex_base = base.clone();
+            let ex_key = api_key.clone();
+            let ex_model = model.clone();
+            let ex_user = last_user_text;
+            let ex_text = text.clone();
+            tokio::spawn(async move {
+                extract_memory(&ex_base, &ex_key, &ex_model, &ex_user, &ex_text, memory_max).await;
+            });
+        }
         let _ = app.emit(
             "chat-done",
             DonePayload {
@@ -693,6 +777,57 @@ fn last_text_str(msg: &Value) -> String {
             .unwrap_or("看看这个附件")
             .to_string(),
         _ => "看看这个附件".into(),
+    }
+}
+
+/// 从一轮对话中后台提取值得长期保留的记忆，去重写盘并按容量淘汰。
+async fn extract_memory(
+    base: &str,
+    api_key: &str,
+    model: &str,
+    user_text: &str,
+    assistant_text: &str,
+    max_items: usize,
+) {
+    let user_short: String = user_text.chars().take(600).collect();
+    let assistant_short: String = assistant_text.chars().take(600).collect();
+    let messages = vec![
+        ChatMessage::text("system", memory::EXTRACT_SYSTEM),
+        ChatMessage::text(
+            "user",
+            format!("用户：{user_short}\n助手：{assistant_short}"),
+        ),
+    ];
+    let mut cb = ChatCallbacks {
+        on_delta: |d: &str| { let _ = d; },
+        on_reasoning: |n: usize| { let _ = n; },
+    };
+    let Ok(out) = llm::stream_chat(
+        base,
+        api_key,
+        model,
+        &messages,
+        &mut cb,
+        Arc::new(AtomicBool::new(false)),
+        Duration::from_secs(30),
+    )
+    .await else {
+        return;
+    };
+    let extracted = memory::parse_extracted(&out);
+    if extracted.is_empty() {
+        return;
+    }
+    let mut data = memory::load();
+    let mut added = false;
+    for (kind, content) in extracted {
+        if memory::add_item(&mut data, &kind, &content, "auto") {
+            added = true;
+        }
+    }
+    if added {
+        memory::prune(&mut data, max_items);
+        let _ = memory::save(&data);
     }
 }
 

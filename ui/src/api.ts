@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event'
 import type {
   ChatMode,
   Bootstrap,
+  MemoryData,
   DeltaPayload,
   DonePayload,
   PasteAttachment,
@@ -20,6 +21,13 @@ export const api = {
   pickDirectory: () => invoke<string | null>('pick_directory'),
   enhancePrompt: (text: string) => invoke<string>('enhance_prompt', { text }),
   openExternal: (url: string) => invoke<void>('open_external', { url }),
+  memoryList: () => invoke<MemoryData>('memory_list'),
+  memoryAdd: (kind: string, content: string) =>
+    invoke<MemoryData>('memory_add', { kind, content }),
+  memoryDelete: (id: string) => invoke<MemoryData>('memory_delete', { id }),
+  memoryClear: () => invoke<MemoryData>('memory_clear'),
+  memoryFeedback: (positive: boolean, messageText: string) =>
+    invoke<MemoryData>('memory_feedback', { positive, messageText }),
   getHealth: () => invoke<string>('get_health'),
   setConfig: (patch: Record<string, unknown>) =>
     invoke<Bootstrap>('set_config', { patch }),

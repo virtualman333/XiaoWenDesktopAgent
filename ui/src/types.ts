@@ -95,3 +95,21 @@ export interface ToolResultPayload {
   ok: boolean
   output: string
 }
+
+export interface MemoryItem {
+  id: string
+  kind: string
+  content: string
+  source: string
+  createdAt: number
+  hits: number
+  lastUsedAt: number | null
+}
+
+export interface MemoryData {
+  version: number
+  items: MemoryItem[]
+  positive: number
+  negative: number
+  styleHint: string
+}

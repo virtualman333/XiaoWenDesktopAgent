@@ -1,5 +1,6 @@
 pub mod commands;
 pub mod core;
+
 pub mod platform;
 
 use commands::AppState;
@@ -50,6 +51,11 @@ pub fn run() -> Result<(), String> {
             commands::pick_directory,
             commands::open_external,
             commands::enhance_prompt,
+            commands::memory_list,
+            commands::memory_add,
+            commands::memory_delete,
+            commands::memory_clear,
+            commands::memory_feedback,
             commands::get_health,
             commands::set_config,
             commands::select_model,

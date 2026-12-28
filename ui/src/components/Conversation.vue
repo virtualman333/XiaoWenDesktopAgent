@@ -12,6 +12,7 @@ import type {
   QueuedTask,
   ToolRequestPayload,
   ToolResultPayload,
+  ChatMessageUi,
 } from '../types'
 
 const props = defineProps<{
@@ -46,6 +47,7 @@ const emit = defineEmits<{
   promoteInterrupt: [id: string]
   clearQueue: []
   openLink: [url: string]
+  feedback: [message: ChatMessageUi, positive: boolean]
   toggleTheme: []
   hint: [text: string]
 }>()
@@ -120,6 +122,7 @@ watch(
             :streaming="streaming && m.id === session.messages.at(-1)?.id"
             :queued="queue.some((t) => t.assistantMessageId === m.id)"
             @open-link="emit('openLink', $event)"
+            @feedback="(msg, ok) => emit('feedback', msg, ok)"
           />
         </div>
 
