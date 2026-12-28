@@ -36,33 +36,33 @@ jobs:
       - name: Build and bundle
         run: pnpm exec tauri build
 
-      - name: Sign updater artifact
+      # Keep the release asset name ASCII-only: GitHub upload drops non-ASCII
+      # characters from asset names on Windows runners, breaking latest.json URLs.
+      - name: Normalize installer name, sign and generate manifest
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         shell: pwsh
         run: |
           $version = "${{ github.ref_name }}".TrimStart('v')
-          $asset = "小问助手_${version}_x64-setup.exe"
-          pnpm exec tauri signer sign --app-version $version "target/release/bundle/nsis/$asset"
+          $bundleDir = "target/release/bundle/nsis"
+          $src = Get-ChildItem -Path $bundleDir -Filter "*.exe" | Select-Object -First 1
+          if (-not $src) { throw "No NSIS installer found in $bundleDir" }
+          $asset = "xiaowen-assistant_${version}_x64-setup.exe"
+          $dst = Join-Path $bundleDir $asset
+          Move-Item -Force $src.FullName $dst
+          $legacySig = "$($src.FullName).sig"
+          if (Test-Path $legacySig) { Remove-Item -Force $legacySig }
 
-      - name: Generate latest.json
-        shell: pwsh
-        run: |
-          $tag = "${{ github.ref_name }}"
-          $version = $tag.TrimStart('v')
-          $asset = "小问助手_${version}_x64-setup.exe"
-          $sigPath = "target/release/bundle/nsis/$asset.sig"
-          if (-not (Test-Path $sigPath)) { throw "Missing signature: $sigPath" }
-          $signature = (Get-Content -Raw $sigPath).Trim()
-          $encoded = [System.Uri]::EscapeDataString($asset)
-          $url = "https://github.com/${{ github.repository }}/releases/download/$tag/$encoded"
+          pnpm exec tauri signer sign --app-version $version $dst
+          $signature = (Get-Content -Raw "$dst.sig").Trim()
+          $url = "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/$asset"
           $manifest = [ordered]@{
-            version = $tag
-            notes = "小问助手 $tag 自动更新包"
-            pub_date = (Get-Date).ToUniversalTime().ToString('o')
+            version = "${{ github.ref_name }}"
+            notes = "XiaoWen Assistant ${{ github.ref_name }}"
+            pub_date = (Get-Date).ToUniversalTime().ToString("o")
             platforms = [ordered]@{
-              'windows-x86_64' = [ordered]@{
+              "windows-x86_64" = [ordered]@{
                 url = $url
                 signature = $signature
               }
@@ -75,6 +75,6 @@ jobs:
         with:
           tag_name: ${{ github.ref_name }}
           files: |
-            target/release/bundle/nsis/*.exe
-            target/release/bundle/nsis/*.sig
+            target/release/bundle/nsis/xiaowen-assistant_*.exe
+            target/release/bundle/nsis/xiaowen-assistant_*.exe.sig
             latest.json
