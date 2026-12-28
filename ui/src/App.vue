@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
+import { listen } from '@tauri-apps/api/event'
 import Sidebar from './components/Sidebar.vue'
 import Conversation from './components/Conversation.vue'
 import SettingsModal from './components/SettingsModal.vue'
@@ -20,6 +22,7 @@ import {
   removeTask,
 } from './queue'
 import { checkForUpdate, decideUpdate } from './update'
+import { sortModels } from './models'
 import type { Update } from '@tauri-apps/plugin-updater'
 import type {
   Bootstrap,
@@ -83,6 +86,11 @@ const activeSession = computed(
 const activeQueue = computed(() =>
   queue.value.filter((t) => t.sessionId === activeSession.value.id),
 )
+const modelOrder = computed(() => {
+  const raw = config.value.modelOrder
+  return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : []
+})
+const sortedModels = computed(() => sortModels(models.value, modelOrder.value))
 const streaming = computed(() => activeTask.value?.sessionId === activeSession.value.id)
 
 let unsubscribers: Array<() => void> = []
@@ -170,6 +178,7 @@ onMounted(async () => {
   void api.resetStreaming().catch(() => {})
   try {
     applyBootstrap(await api.bootstrap())
+    await syncPetWindow()
     if (status.value === '就绪') await refreshModels(true)
     window.setTimeout(() => void runUpdateCheck(), 2000)
   } catch (e) {
@@ -223,6 +232,11 @@ onMounted(async () => {
     onSystemEvent((kind) => {
       if (kind === 'settings') settingsOpen.value = true
       else if (kind === 'voice') status.value = '语音问答（P2 接入）'
+      else if (kind === 'check-update') void runUpdateCheck(true)
+      else if (kind === 'toggle-pet') void togglePet()
+    }),
+    listen('pet-click', () => {
+      status.value = '小问宠物：有什么吩咐？'
     }),
   ])
 })
@@ -328,6 +342,33 @@ async function selectModel(m: string) {
   } catch (e) {
     status.value = String(e)
   }
+}
+
+// ---- 桌面宠物 ----
+async function syncPetWindow() {
+  const pet = await WebviewWindow.getByLabel('pet')
+  if (!pet) return
+  const enabled = config.value.petEnabled !== false
+  if (enabled) await pet.show()
+  else await pet.hide()
+}
+
+async function togglePet() {
+  const pet = await WebviewWindow.getByLabel('pet')
+  if (!pet) return
+  const visible = await pet.isVisible()
+  if (visible) await pet.hide()
+  else {
+    await pet.show()
+    await pet.setFocus()
+  }
+  try {
+    const boot = await api.setConfig({ petEnabled: !visible })
+    config.value = boot.config
+  } catch {
+    // 忽略配置写盘失败，不影响显隐
+  }
+  status.value = visible ? '桌面宠物已隐藏' : '桌面宠物已显示（Ctrl+Alt+P 召唤）'
 }
 
 // ---- 自动更新 ----
@@ -557,7 +598,7 @@ function removeAttachment(idx: number) {
       :session="activeSession"
       :streaming="streaming"
       :model="model"
-      :models="models"
+      :models="sortedModels"
       :mode="mode"
       :pending="pending"
       :status="status"
@@ -582,8 +623,15 @@ function removeAttachment(idx: number) {
     <SettingsModal
       :open="settingsOpen"
       :config="config"
+      :models="models"
+      :current-model="model"
+      :pet-enabled="config.petEnabled !== false"
       @close="settingsOpen = false"
-      @saved="(c) => { config = c; void refreshModels(true) }"
+      @saved="(c) => { config = c }"
+      @models-updated="(list) => { models = list; status = `已加载 ${list.length} 个模型` }"
+      @select-model="selectModel"
+      @check-update="runUpdateCheck(true)"
+      @toggle-pet="togglePet"
     />
     <UpdateBanner
       v-if="updateInfo"

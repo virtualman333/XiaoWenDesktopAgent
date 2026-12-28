@@ -1,0 +1,82 @@
+* { box-sizing: border-box; }
+html, body, #pet {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+  font-family: 'Microsoft YaHei UI', 'PingFang SC', system-ui, sans-serif;
+}
+
+.pet-stage {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+}
+
+.penguin {
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  animation: bob 2.6s ease-in-out infinite;
+  filter: drop-shadow(0 6px 10px rgba(20, 20, 30, 0.22));
+}
+
+.penguin:active { cursor: grabbing; }
+.penguin.walking { animation: bob 2.6s ease-in-out infinite, waddle 0.7s ease-in-out infinite; }
+
+.eye { transform-origin: center; animation: blink 4.8s infinite; }
+
+@keyframes bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-6px); }
+}
+
+@keyframes waddle {
+  0%, 100% { transform: rotate(-4deg); }
+  50% { transform: rotate(4deg); }
+}
+
+@keyframes blink {
+  0%, 92%, 100% { transform: scaleY(1); }
+  95% { transform: scaleY(0.1); }
+}
+
+.pet-menu {
+  position: fixed;
+  z-index: 10;
+  min-width: 148px;
+  padding: 5px;
+  border-radius: 11px;
+  border: 1px solid #e8e8ea;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.14);
+  font-size: 12px;
+  color: #1f1f23;
+}
+
+.pet-menu button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pet-menu button:hover { background: #efeff1; }
+.pet-menu .sep { height: 1px; margin: 4px 2px; background: #e8e8ea; }
+.pet-menu .danger { color: #d93025; }
+.pet-menu .hint { color: #8a8a93; font-size: 11px; }

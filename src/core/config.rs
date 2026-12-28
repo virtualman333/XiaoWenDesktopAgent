@@ -138,6 +138,7 @@ pub fn default_config() -> Value {
         "watchOpenPanel": false,
         "workspaces": [],
         "sessions": [],
+        "modelOrder": [],
         "history": [],
         "maxHistory": 200,
         "setupDone": false

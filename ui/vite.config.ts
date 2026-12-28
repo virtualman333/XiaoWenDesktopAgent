@@ -11,4 +11,12 @@ export default defineConfig({
     host: '127.0.0.1',
   },
   envPrefix: ['VITE_', 'TAURI_'],
+  build: {
+    rollupOptions: {
+      input: {
+        main: 'index.html',
+        pet: 'pet.html',
+      },
+    },
+  },
 })

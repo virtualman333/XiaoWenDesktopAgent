@@ -31,19 +31,9 @@ pub fn run() -> Result<(), String> {
                     Arc::clone(&state.hotkey_error),
                 )
             };
-            // TrayIcon / GlobalHotKeyManager 非 Send，必须在同一线程创建并持有
-            std::thread::spawn(move || {
-                match platform::tray::SystemBridge::new(&cfg, handle) {
-                    Ok(bridge) => {
-                        *hotkey_slot.lock().unwrap_or_else(|e| e.into_inner()) =
-                            bridge.hotkey_error.clone();
-                        loop {
-                            std::thread::park();
-                        }
-                    }
-                    Err(e) => eprintln!("[xiaowen] {e}"),
-                }
-            });
+            if let Err(e) = platform::tray::SystemBridge::spawn(cfg, handle, hotkey_slot) {
+                eprintln!("[xiaowen] {e}");
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
