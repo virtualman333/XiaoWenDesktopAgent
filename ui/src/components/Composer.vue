@@ -9,6 +9,8 @@ import {
   Film,
   MessageCircleQuestion,
   Plus,
+  ShieldAlert,
+  ShieldCheck,
   Square,
   X,
   Zap,
@@ -20,6 +22,7 @@ const props = defineProps<{
   model: string
   models: string[]
   mode: ChatMode
+  fullAccess: boolean
   streaming: boolean
   hasQueue: boolean
   pending: PasteAttachment[]
@@ -32,6 +35,7 @@ const emit = defineEmits<{
   stop: []
   selectModel: [model: string]
   selectMode: [mode: ChatMode]
+  toggleFullAccess: []
   addAttachments: [items: PasteAttachment[]]
   removeAttachment: [index: number]
   hint: [text: string]
@@ -190,6 +194,18 @@ watch(
               </button>
             </div>
           </div>
+
+          <button
+            v-if="mode === 'task'"
+            class="flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] transition-colors hover:opacity-80"
+            :style="{ color: fullAccess ? 'var(--danger)' : 'var(--muted)' }"
+            :title="fullAccess ? '完全访问已开启：常规工具免确认，高危命令仍需确认（点击关闭）' : '点击开启完全访问：常规工具免确认，高危命令仍需确认'"
+            @click="emit('toggleFullAccess')"
+          >
+            <ShieldCheck v-if="fullAccess" :size="13" />
+            <ShieldAlert v-else :size="13" />
+            <span>允许完全访问</span>
+          </button>
         </div>
 
         <div class="flex items-center gap-2">

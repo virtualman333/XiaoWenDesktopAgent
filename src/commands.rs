@@ -1,18 +1,23 @@
 //! Tauri v2 命令与事件契约：Rust 持有配置与网络，前端只持有视图状态。
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
+use tokio::sync::oneshot;
 
 use crate::core::clipboard::{PasteAttachment, read_paste_attachments};
 use crate::core::config::{
-    self, ConfigStore, resolve_key_patch, sanitize, str_of,
+    self, ConfigStore, bool_of, resolve_key_patch, sanitize, str_of,
 };
-use crate::core::llm::{self, ChatCallbacks, ChatMessage, ContentPart};
+use crate::core::llm::{
+    self, ChatCallbacks, ChatMessage, ToolCallDelta, tool_calls_from_deltas,
+};
+use crate::core::tools::{self, Risk};
 
 pub struct AppState {
     pub store: Mutex<ConfigStore>,
@@ -22,6 +27,7 @@ pub struct AppState {
     pub streaming: Arc<AtomicBool>,
     pub models: Mutex<Vec<String>>,
     pub hotkey_error: Arc<Mutex<Option<String>>>,
+    pub pending_approvals: Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>,
 }
 
 impl AppState {
@@ -36,6 +42,7 @@ impl AppState {
             streaming: Arc::new(AtomicBool::new(false)),
             models,
             hotkey_error: Arc::new(Mutex::new(None)),
+            pending_approvals: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -106,6 +113,29 @@ pub struct DonePayload {
     pub ok: bool,
     pub text: String,
     pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolRequestPayload {
+    pub session_id: String,
+    pub task_id: String,
+    pub call_id: String,
+    pub name: String,
+    pub arguments: Value,
+    pub risk: Risk,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolResultPayload {
+    pub session_id: String,
+    pub task_id: String,
+    pub call_id: String,
+    pub name: String,
+    pub ok: bool,
+    pub output: String,
 }
 
 const SECRET_KEYS: [&str; 4] = ["apiKey", "asrApiKey", "ttsApiKey", "ttsOpenaiKey"];
@@ -246,6 +276,25 @@ pub fn reset_streaming(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+pub fn approve_tool(
+    state: State<'_, AppState>,
+    task_id: String,
+    call_id: String,
+    approve: bool,
+) -> Result<(), String> {
+    let key = format!("{task_id}:{call_id}");
+    if let Some(tx) = state
+        .pending_approvals
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&key)
+    {
+        let _ = tx.send(approve);
+    }
+    Ok(())
+}
+
 fn cancel_current(state: &AppState) {
     if let Some(c) = state.cancel.lock().unwrap_or_else(|e| e.into_inner()).take() {
         c.store(true, Ordering::Relaxed);
@@ -274,13 +323,21 @@ pub async fn send_chat(
     let release_on_error = || {
         cancel_current(&state);
     };
-    let (base, api_key, model, user_system) = {
+    let (base, api_key, model, user_system, agent_on, full_access, max_turns) = {
         let cfg = state.cfg.lock().unwrap_or_else(|e| e.into_inner());
         (
             str_of(&cfg, "apiBaseUrl").to_string(),
             str_of(&cfg, "apiKey").to_string(),
             str_of(&cfg, "model").to_string(),
             str_of(&cfg, "systemPrompt").trim().to_string(),
+            mode == "task"
+                && bool_of(&cfg, "agentEnabled", true)
+                && bool_of(&cfg, "agentUseTools", true),
+            bool_of(&cfg, "fullAccess", false),
+            cfg.get("orchMaxTasks")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(6)
+                .clamp(1, 10) as usize,
         )
     };
     if api_key.is_empty() || api_key.contains("***") {
@@ -292,8 +349,13 @@ pub async fn send_chat(
         return Err("消息不能为空".into());
     }
 
-    let mut payload: Vec<ChatMessage> =
-        vec![ChatMessage::text("system", mode_system_prompt(&mode, &user_system))];
+    let mut system_text = mode_system_prompt(&mode, &user_system);
+    if agent_on {
+        system_text.push_str(
+            "\n你可以调用本地工具完成任务。需要操作本机时先说明计划再调用工具；收到工具结果后继续推进，并在最终回复里交付完整结果。",
+        );
+    }
+    let mut payload: Vec<Value> = vec![ChatMessage::text("system", &system_text).to_json()];
     payload.extend(
         messages
             .iter()
@@ -301,34 +363,34 @@ pub async fn send_chat(
             .take(20)
             .rev()
             .filter(|m| !m.text.trim().is_empty())
-            .map(|m| ChatMessage::text(&m.role, &m.text)),
+            .map(|m| ChatMessage::text(&m.role, &m.text).to_json()),
     );
     let mut note = String::new();
     if !attachments.is_empty()
         && let Some(last) = payload.last_mut()
-        && last.role == "user"
+        && last.get("role").and_then(|v| v.as_str()) == Some("user")
     {
-        let mut parts = vec![ContentPart::Text(last_text(&last.content))];
+        let mut parts = vec![json!({ "type": "text", "text": last_text_str(last) })];
         for a in &attachments {
             match a {
                 PasteAttachment::Image { data_url, .. } => {
-                    parts.push(ContentPart::Image(data_url.clone()));
+                    parts.push(json!({ "type": "image_url", "image_url": { "url": data_url } }));
                 }
                 PasteAttachment::Video { name, .. } => {
                     note.push_str(&format!("\n[附视频：{name}]"));
                 }
             }
         }
-        if let Some(ContentPart::Text(t)) = parts.first_mut() {
-            t.push_str(&note);
-        }
-        last.content = parts;
+        let base_text = parts[0]["text"].as_str().unwrap_or("").to_string();
+        parts[0]["text"] = Value::String(format!("{base_text}{note}"));
+        last["content"] = Value::Array(parts);
     }
 
     let cancel = Arc::new(AtomicBool::new(false));
     let cancel_slot = Arc::clone(&state.cancel);
     *cancel_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&cancel));
     let streaming = Arc::clone(&state.streaming);
+    let approvals = Arc::clone(&state.pending_approvals);
     let sent_at = Instant::now();
     let sid = session_id;
     let tid = task_id;
@@ -362,19 +424,32 @@ pub async fn send_chat(
                 );
             },
         };
-        let result = llm::stream_chat(
-            &base,
-            &api_key,
-            &model,
-            &payload,
-            &mut callbacks,
-            Arc::clone(&cancel),
-            std::time::Duration::from_secs(60),
-        )
-        .await;
-        let (ok, text) = match result {
-            Ok(t) => (true, t),
-            Err(e) => (false, e),
+        let idle = std::time::Duration::from_secs(60);
+        let (ok, text) = if agent_on {
+            run_agent_loop(
+                &app,
+                &base,
+                &api_key,
+                &model,
+                &sid,
+                &tid,
+                payload,
+                full_access,
+                max_turns,
+                approvals,
+                &mut callbacks,
+                Arc::clone(&cancel),
+                idle,
+            )
+            .await
+        } else {
+            match llm::stream_chat_with_tools(
+                &base, &api_key, &model, &payload, Value::Null, &mut callbacks, &mut |_| {},
+                Arc::clone(&cancel), idle,
+            ).await {
+                Ok(t) => (true, t),
+                Err(e) => (false, e),
+            }
         };
         let _ = app.emit(
             "chat-done",
@@ -396,6 +471,145 @@ pub async fn send_chat(
     Ok(())
 }
 
+/// Agent 多轮工具循环：模型输出 tool_calls → 前端确认 → 执行 → 回填 tool 消息 → 继续。
+#[allow(clippy::too_many_arguments, reason = "Agent 循环所需上下文参数")]
+async fn run_agent_loop<F, G>(
+    app: &AppHandle,
+    base: &str,
+    api_key: &str,
+    model: &str,
+    sid: &str,
+    tid: &str,
+    mut messages: Vec<Value>,
+    full_access: bool,
+    max_turns: usize,
+    approvals: Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>,
+    callbacks: &mut ChatCallbacks<F, G>,
+    cancel: Arc<AtomicBool>,
+    idle: Duration,
+) -> (bool, String)
+where
+    F: FnMut(&str) + Send,
+    G: FnMut(usize) + Send,
+{
+    let mut last_text = String::new();
+    for _turn in 0..max_turns {
+        if cancel.load(Ordering::Relaxed) {
+            return (false, "已停止".into());
+        }
+        let mut deltas: Vec<ToolCallDelta> = Vec::new();
+        let res = llm::stream_chat_with_tools(
+            base,
+            api_key,
+            model,
+            &messages,
+            tools::tools_schema(),
+            callbacks,
+            &mut |d| deltas.extend(d),
+            Arc::clone(&cancel),
+            idle,
+        )
+        .await;
+        let text = match res {
+            Ok(t) => t,
+            Err(e) => return (false, e),
+        };
+        last_text = text.clone();
+        let calls = tool_calls_from_deltas(&deltas);
+        if calls.is_empty() {
+            return (true, text);
+        }
+
+        messages.push(json!({
+            "role": "assistant",
+            "content": if text.is_empty() { Value::Null } else { json!(text) },
+            "tool_calls": calls.iter().map(|c| json!({
+                "id": c.id,
+                "type": "function",
+                "function": { "name": c.name, "arguments": serde_json::to_string(&c.arguments).unwrap_or_else(|_| "{}".into()) }
+            })).collect::<Vec<_>>()
+        }));
+
+        for call in calls {
+            if cancel.load(Ordering::Relaxed) {
+                return (false, "已停止".into());
+            }
+            let risk = tools::classify_risk(&call.name, &call.arguments);
+            let summary = tools::summarize(&call.name, &call.arguments);
+            let _ = app.emit(
+                "tool-request",
+                ToolRequestPayload {
+                    session_id: sid.to_string(),
+                    task_id: tid.to_string(),
+                    call_id: call.id.clone(),
+                    name: call.name.clone(),
+                    arguments: call.arguments.clone(),
+                    risk,
+                    summary,
+                },
+            );
+            let need_confirm = risk == Risk::High || !full_access;
+            let approved = if need_confirm {
+                let (tx, mut rx) = oneshot::channel::<bool>();
+                let key = format!("{tid}:{}", call.id);
+                approvals.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), tx);
+                // 等待用户确认，最多 120 秒，期间响应取消
+                let mut granted = false;
+                for _ in 0..600 {
+                    if cancel.load(Ordering::Relaxed) {
+                        approvals.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+                        return (false, "已停止".into());
+                    }
+                    if let Ok(v) = rx.try_recv() {
+                        granted = v;
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                approvals.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+                granted
+            } else {
+                true
+            };
+
+            let (ok, output) = if approved {
+                match tools::execute_tool(&call.name, &call.arguments, full_access).await {
+                    Ok(o) => (true, o),
+                    Err(e) => (false, e),
+                }
+            } else {
+                (false, "用户拒绝执行该工具".into())
+            };
+            let preview: String = output.chars().take(1200).collect();
+            let _ = app.emit(
+                "tool-result",
+                ToolResultPayload {
+                    session_id: sid.to_string(),
+                    task_id: tid.to_string(),
+                    call_id: call.id.clone(),
+                    name: call.name.clone(),
+                    ok,
+                    output: preview.clone(),
+                },
+            );
+            messages.push(json!({ "role": "tool", "tool_call_id": call.id, "content": preview }));
+        }
+    }
+    (true, if last_text.is_empty() { "已达最大工具轮次，请缩小任务范围后重试。".into() } else { last_text })
+}
+
+fn last_text_str(msg: &Value) -> String {
+    match &msg["content"] {
+        Value::String(s) => s.clone(),
+        Value::Array(arr) => arr
+            .iter()
+            .find_map(|p| p.get("text").and_then(|v| v.as_str()))
+            .unwrap_or("看看这个附件")
+            .to_string(),
+        _ => "看看这个附件".into(),
+    }
+}
+
 /// 模式系统提示：问答求快、任务求完整交付；用户自定义 systemPrompt 追加在后。
 fn mode_system_prompt(mode: &str, user_system: &str) -> String {
     let mut text = if mode == "qa" {
@@ -409,16 +623,6 @@ fn mode_system_prompt(mode: &str, user_system: &str) -> String {
         text.push_str(user_system);
     }
     text
-}
-
-fn last_text(parts: &[ContentPart]) -> String {
-    parts
-        .iter()
-        .find_map(|p| match p {
-            ContentPart::Text(t) => Some(t.clone()),
-            ContentPart::Image(_) => None,
-        })
-        .unwrap_or_else(|| "看看这个附件".into())
 }
 
 #[cfg(test)]

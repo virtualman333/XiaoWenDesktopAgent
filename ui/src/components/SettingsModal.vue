@@ -19,6 +19,7 @@ const emit = defineEmits<{
   selectModel: [model: string]
   checkUpdate: []
   togglePet: []
+  toggleFullAccess: []
 }>()
 
 const baseUrl = ref('')
@@ -206,6 +207,18 @@ async function save() {
 
       <div
         class="mt-4 flex items-center justify-between rounded-lg border px-3 py-2 text-[12px]"
+        style="border-color: var(--border)"
+      >
+        <span>允许完全访问（高危命令仍需确认）</span>
+        <button
+          class="rounded-full px-2.5 py-0.5 text-[11px] font-medium text-white"
+          :style="{ background: config.fullAccess === true ? 'var(--danger)' : 'var(--muted)' }"
+          @click="emit('toggleFullAccess')"
+        >{{ config.fullAccess === true ? '已开启' : '已关闭' }}</button>
+      </div>
+
+      <div
+        class="mt-2 flex items-center justify-between rounded-lg border px-3 py-2 text-[12px]"
         style="border-color: var(--border)"
       >
         <span>桌面宠物（Ctrl+Alt+P 召唤）</span>

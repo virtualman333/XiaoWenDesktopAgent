@@ -13,6 +13,8 @@ import {
   onChatReasoning,
   onModelsUpdated,
   onSystemEvent,
+  onToolRequest,
+  onToolResult,
 } from './api'
 import {
   buildHistory,
@@ -31,6 +33,8 @@ import type {
   ChatSession,
   PasteAttachment,
   QueuedTask,
+  ToolRequestPayload,
+  ToolResultPayload,
   UiChatMessage,
   Workspace,
 } from './types'
@@ -66,6 +70,9 @@ const updatePercent = ref(0)
 let pendingUpdate: Update | null = null
 const dark = ref(localStorage.getItem('xiaowen-theme') === 'dark')
 const mode = ref<ChatMode>(localStorage.getItem('xiaowen-mode') === 'qa' ? 'qa' : 'task')
+const fullAccess = ref(false)
+const toolRequests = ref<ToolRequestPayload[]>([])
+const toolResults = ref<ToolResultPayload[]>([])
 
 watch(dark, (v) => document.documentElement.classList.toggle('dark', v), { immediate: true })
 watch(mode, (v) => localStorage.setItem('xiaowen-mode', v))
@@ -167,6 +174,7 @@ function applyBootstrap(b: Bootstrap) {
   model.value = String(b.config.model ?? model.value)
   if (b.models.length) models.value = b.models
   health.value = b.health
+  fullAccess.value = b.config.fullAccess === true
   restoreWorkspaceState(b.config)
   if (activeTask.value === null) {
     status.value = b.hotkeyError ? `热键降级：${b.hotkeyError}` : '就绪'
@@ -237,6 +245,20 @@ onMounted(async () => {
     }),
     listen('pet-click', () => {
       status.value = '小问宠物：有什么吩咐？'
+    }),
+    onToolRequest((p) => {
+      toolRequests.value = toolRequests.value.filter(
+        (x) => !(x.taskId === p.taskId && x.callId === p.callId),
+      )
+      toolRequests.value.push(p)
+      status.value = `等待工具确认：${p.name}`
+    }),
+    onToolResult((p) => {
+      toolRequests.value = toolRequests.value.filter(
+        (x) => !(x.taskId === p.taskId && x.callId === p.callId),
+      )
+      toolResults.value = [...toolResults.value.slice(-19), p]
+      status.value = p.ok ? `工具完成：${p.name}` : `工具失败：${p.name}`
     }),
   ])
 })
@@ -369,6 +391,28 @@ async function togglePet() {
     // 忽略配置写盘失败，不影响显隐
   }
   status.value = visible ? '桌面宠物已隐藏' : '桌面宠物已显示（Ctrl+Alt+P 召唤）'
+}
+
+// ---- Agent 工具确认 ----
+async function approveTool(req: ToolRequestPayload, ok: boolean) {
+  toolRequests.value = toolRequests.value.filter((x) => x !== req)
+  status.value = ok ? `正在执行：${req.name}` : `已拒绝：${req.name}`
+  try {
+    await api.approveTool(req.taskId, req.callId, ok)
+  } catch (e) {
+    status.value = String(e)
+  }
+}
+
+async function toggleFullAccess() {
+  try {
+    const boot = await api.setConfig({ fullAccess: !fullAccess.value })
+    config.value = boot.config
+    fullAccess.value = boot.config.fullAccess === true
+    status.value = fullAccess.value ? '已开启完全访问（高危命令仍需确认）' : '已关闭完全访问'
+  } catch (e) {
+    status.value = String(e)
+  }
 }
 
 // ---- 自动更新 ----
@@ -600,6 +644,9 @@ function removeAttachment(idx: number) {
       :model="model"
       :models="sortedModels"
       :mode="mode"
+      :full-access="fullAccess"
+      :tool-requests="toolRequests"
+      :tool-results="toolResults"
       :pending="pending"
       :status="status"
       :dark="dark"
@@ -610,6 +657,8 @@ function removeAttachment(idx: number) {
       @stop="stopChat"
       @select-model="selectModel"
       @select-mode="mode = $event; status = $event === 'qa' ? '问答模式：快速响应' : '任务模式：调用工具，交付产物'"
+      @toggle-full-access="toggleFullAccess"
+      @approve-tool="approveTool"
       @refresh-models="refreshModels()"
       @add-attachments="addAttachments"
       @remove-attachment="removeAttachment"
@@ -632,6 +681,7 @@ function removeAttachment(idx: number) {
       @select-model="selectModel"
       @check-update="runUpdateCheck(true)"
       @toggle-pet="togglePet"
+      @toggle-full-access="toggleFullAccess"
     />
     <UpdateBanner
       v-if="updateInfo"

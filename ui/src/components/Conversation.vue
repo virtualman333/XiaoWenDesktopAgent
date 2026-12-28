@@ -4,7 +4,15 @@ import { Diamond, RefreshCw, Sun, Moon } from '@lucide/vue'
 import MessageItem from './MessageItem.vue'
 import Composer from './Composer.vue'
 import QueuePanel from './QueuePanel.vue'
-import type { ChatMode, ChatSession, PasteAttachment, QueuedTask } from '../types'
+import ToolApprovalCard from './ToolApprovalCard.vue'
+import type {
+  ChatMode,
+  ChatSession,
+  PasteAttachment,
+  QueuedTask,
+  ToolRequestPayload,
+  ToolResultPayload,
+} from '../types'
 
 const props = defineProps<{
   session: ChatSession
@@ -12,6 +20,9 @@ const props = defineProps<{
   model: string
   models: string[]
   mode: ChatMode
+  fullAccess: boolean
+  toolRequests: ToolRequestPayload[]
+  toolResults: ToolResultPayload[]
   pending: PasteAttachment[]
   status: string
   dark: boolean
@@ -25,6 +36,8 @@ const emit = defineEmits<{
   stop: []
   selectModel: [model: string]
   selectMode: [mode: ChatMode]
+  toggleFullAccess: []
+  approveTool: [req: ToolRequestPayload, ok: boolean]
   refreshModels: []
   addAttachments: [items: PasteAttachment[]]
   removeAttachment: [index: number]
@@ -109,6 +122,11 @@ watch(
         </div>
 
         <div class="sticky bottom-0 mt-auto pt-2 pb-4" style="background: var(--bg)">
+          <ToolApprovalCard
+            :requests="toolRequests"
+            :results="toolResults"
+            @approve="(req, ok) => emit('approveTool', req, ok)"
+          />
           <QueuePanel
             :queue="queue"
             :active-task="activeTask"
@@ -121,6 +139,7 @@ watch(
             :model="model"
             :models="models"
             :mode="mode"
+            :full-access="fullAccess"
             :streaming="streaming"
             :has-queue="queue.length > 0 || streaming"
             :pending="pending"
@@ -130,6 +149,7 @@ watch(
             @stop="emit('stop')"
             @select-model="emit('selectModel', $event)"
             @select-mode="emit('selectMode', $event)"
+            @toggle-full-access="emit('toggleFullAccess')"
             @add-attachments="emit('addAttachments', $event)"
             @remove-attachment="emit('removeAttachment', $event)"
             @hint="emit('hint', $event)"

@@ -138,13 +138,22 @@ pub async fn fetch_models(base_url: &str, api_key: &str) -> Result<Vec<String>, 
     Err(format!("模型列表接口不存在：{last_err}（仍可手动输入模型名）"))
 }
 
-/// 逐行解析 SSE 中的一条 data 载荷，提取 (正文增量, 思维链增量)。
-pub fn parse_sse_payload(payload: &str) -> (String, String) {
+/// 流式 tool_call 片段（按 index 累积）。
+#[derive(Debug, Clone, Default)]
+pub struct ToolCallDelta {
+    pub index: usize,
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+/// 逐行解析 SSE 中的一条 data 载荷，提取 (正文增量, 思维链增量, 工具调用片段)。
+pub fn parse_sse_payload_full(payload: &str) -> (String, String, Vec<ToolCallDelta>) {
     if payload.is_empty() || payload == "[DONE]" {
-        return (String::new(), String::new());
+        return (String::new(), String::new(), Vec::new());
     }
     let Ok(j) = serde_json::from_str::<Value>(payload) else {
-        return (String::new(), String::new());
+        return (String::new(), String::new(), Vec::new());
     };
     let delta = j.pointer("/choices/0/delta").unwrap_or(&Value::Null);
     let reasoning = delta
@@ -159,7 +168,57 @@ pub fn parse_sse_payload(payload: &str) -> (String, String) {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    let tool_calls = delta
+        .get("tool_calls")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .map(|tc| {
+                    let f = tc.get("function").unwrap_or(&Value::Null);
+                    ToolCallDelta {
+                        index: tc.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
+                        id: tc.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        name: f.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        arguments: f.get("arguments").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    (content, reasoning, tool_calls)
+}
+
+pub fn parse_sse_payload(payload: &str) -> (String, String) {
+    let (content, reasoning, _) = parse_sse_payload_full(payload);
     (content, reasoning)
+}
+
+/// 把流式片段合并成完整工具调用列表。
+pub fn tool_calls_from_deltas(deltas: &[ToolCallDelta]) -> Vec<crate::core::tools::ToolCall> {
+    let mut merged: Vec<ToolCallDelta> = Vec::new();
+    for d in deltas {
+        if let Some(slot) = merged.iter_mut().find(|m| m.index == d.index) {
+            if !d.id.is_empty() { slot.id = d.id.clone(); }
+            if !d.name.is_empty() { slot.name = d.name.clone(); }
+            slot.arguments.push_str(&d.arguments);
+        } else {
+            merged.push(d.clone());
+        }
+    }
+    merged.sort_by_key(|m| m.index);
+    merged
+        .into_iter()
+        .filter(|m| !m.name.is_empty())
+        .map(|m| {
+            let arguments = serde_json::from_str(&m.arguments)
+                .unwrap_or_else(|_| json!({ "raw": m.arguments }));
+            crate::core::tools::ToolCall {
+                id: if m.id.is_empty() { format!("call_{}", m.index) } else { m.id },
+                name: m.name,
+                arguments,
+            }
+        })
+        .collect()
 }
 
 /// 流式回调：正文增量 + 思维链累计字数。
@@ -168,9 +227,7 @@ pub struct ChatCallbacks<F, G> {
     pub on_reasoning: G,
 }
 
-/// 流式对话。
-///
-/// `cancel` 置 true 时中断请求；空闲超过 `idle_timeout` 没收到任何数据也中断。
+/// 普通流式对话（无工具）。
 pub async fn stream_chat<F, G>(
     base_url: &str,
     api_key: &str,
@@ -183,6 +240,70 @@ pub async fn stream_chat<F, G>(
 where
     F: FnMut(&str) + Send,
     G: FnMut(usize) + Send,
+{
+    let raw: Vec<Value> = messages.iter().map(|m| m.to_json()).collect();
+    stream_chat_raw(
+        base_url,
+        api_key,
+        model,
+        &raw,
+        None,
+        callbacks,
+        &mut |_| {},
+        cancel,
+        idle_timeout,
+    )
+    .await
+}
+
+/// 带工具声明的流式对话：messages 为原始 OpenAI 消息数组（可含 tool_calls / tool 角色）。
+#[allow(clippy::too_many_arguments, reason = "流式工具请求上下文参数")]
+pub async fn stream_chat_with_tools<F, G, H>(
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    messages: &[Value],
+    tools: Value,
+    callbacks: &mut ChatCallbacks<F, G>,
+    on_tool_delta: &mut H,
+    cancel: Arc<AtomicBool>,
+    idle_timeout: Duration,
+) -> Result<String, String>
+where
+    F: FnMut(&str) + Send,
+    G: FnMut(usize) + Send,
+    H: FnMut(Vec<ToolCallDelta>) + Send,
+{
+    stream_chat_raw(
+        base_url,
+        api_key,
+        model,
+        messages,
+        Some(tools),
+        callbacks,
+        on_tool_delta,
+        cancel,
+        idle_timeout,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments, reason = "流式请求内部上下文参数")]
+async fn stream_chat_raw<F, G, H>(
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    messages: &[Value],
+    tools: Option<Value>,
+    callbacks: &mut ChatCallbacks<F, G>,
+    on_tool_delta: &mut H,
+    cancel: Arc<AtomicBool>,
+    idle_timeout: Duration,
+) -> Result<String, String>
+where
+    F: FnMut(&str) + Send,
+    G: FnMut(usize) + Send,
+    H: FnMut(Vec<ToolCallDelta>) + Send,
 {
     let root = normalize_base_url(base_url);
     if root.is_empty() {
@@ -199,12 +320,17 @@ where
         .connect_timeout(Duration::from_secs(15))
         .build()
         .map_err(|e| e.to_string())?;
-    let payload = json!({
+    let mut payload = json!({
         "model": model,
-        "messages": messages.iter().map(|m| m.to_json()).collect::<Vec<_>>(),
+        "messages": messages,
         "stream": true,
         "temperature": 0.7
     });
+    if let Some(t) = tools
+        && !t.is_null()
+    {
+        payload["tools"] = t;
+    }
 
     let urls = chat_urls(&root);
     let mut res = None;
@@ -247,6 +373,21 @@ where
     let mut full = String::new();
     let mut reasoning_chars = 0usize;
 
+    let mut handle = |payload: &str| {
+        let (delta, reasoning, tc) = parse_sse_payload_full(payload);
+        if !reasoning.is_empty() {
+            reasoning_chars += reasoning.chars().count();
+            (callbacks.on_reasoning)(reasoning_chars);
+        }
+        if !delta.is_empty() {
+            full.push_str(&delta);
+            (callbacks.on_delta)(&delta);
+        }
+        if !tc.is_empty() {
+            (on_tool_delta)(tc);
+        }
+    };
+
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err("已停止".into());
@@ -263,40 +404,22 @@ where
         buffer.push_str(&String::from_utf8_lossy(&bytes));
         let lines: Vec<String> = buffer.split('\n').map(str::to_string).collect();
         buffer = lines.last().cloned().unwrap_or_default();
-        // 上面把最后一段（可能不完整）留回 buffer，这里只处理前面的完整行
         for raw in lines.iter().take(lines.len().saturating_sub(1)) {
             let line = raw.trim();
-            let payload = if let Some(p) = line.strip_prefix("data:") {
+            let p = if let Some(p) = line.strip_prefix("data:") {
                 p.trim()
             } else if line.starts_with('{') {
                 line
             } else {
                 continue;
             };
-            let (delta, reasoning) = parse_sse_payload(payload);
-            if !reasoning.is_empty() {
-                reasoning_chars += reasoning.chars().count();
-                (callbacks.on_reasoning)(reasoning_chars);
-            }
-            if !delta.is_empty() {
-                full.push_str(&delta);
-                (callbacks.on_delta)(&delta);
-            }
+            handle(p);
         }
     }
 
-    // 流结束时把 buffer 里残留的最后一行也处理掉
     let line = buffer.trim();
-    let payload = line.strip_prefix("data:").map(str::trim).unwrap_or(line);
-    let (delta, reasoning) = parse_sse_payload(payload);
-    if !reasoning.is_empty() {
-        reasoning_chars += reasoning.chars().count();
-        (callbacks.on_reasoning)(reasoning_chars);
-    }
-    if !delta.is_empty() {
-        full.push_str(&delta);
-        (callbacks.on_delta)(&delta);
-    }
+    let p = line.strip_prefix("data:").map(str::trim).unwrap_or(line);
+    handle(p);
 
     Ok(full)
 }
@@ -347,6 +470,19 @@ mod tests {
         assert_eq!(j["content"][0]["type"], "text");
         assert_eq!(j["content"][1]["type"], "image_url");
         assert_eq!(j["content"][1]["image_url"]["url"], "data:image/png;base64,AAA");
+    }
+
+    #[test]
+    fn tool_call_deltas_merge_by_index() {
+        let deltas = vec![
+            ToolCallDelta { index: 0, id: "call_1".into(), name: "exec_command".into(), arguments: "{\"com".into() },
+            ToolCallDelta { index: 0, id: String::new(), name: String::new(), arguments: "mand\":\"ipconfig\"}".into() },
+        ];
+        let calls = tool_calls_from_deltas(&deltas);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].id, "call_1");
+        assert_eq!(calls[0].name, "exec_command");
+        assert_eq!(calls[0].arguments["command"], "ipconfig");
     }
 
     #[test]

@@ -46,6 +46,7 @@ pub fn run() -> Result<(), String> {
             commands::read_clipboard_attachments,
             commands::save_workspace_state,
             commands::append_chat_history,
+            commands::approve_tool,
             commands::stop_chat,
             commands::reset_streaming,
             commands::send_chat,

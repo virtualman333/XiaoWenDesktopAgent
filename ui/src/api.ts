@@ -7,6 +7,8 @@ import type {
   DonePayload,
   PasteAttachment,
   ReasoningPayload,
+  ToolRequestPayload,
+  ToolResultPayload,
   UiChatMessage,
   Workspace,
   ChatSession,
@@ -49,6 +51,8 @@ export const api = {
     }),
   appendHistory: (entry: Record<string, unknown>) =>
     invoke<void>('append_chat_history', { entry }),
+  approveTool: (taskId: string, callId: string, approve: boolean) =>
+    invoke<void>('approve_tool', { taskId, callId, approve }),
   stopChat: () => invoke<void>('stop_chat'),
   resetStreaming: () => invoke<void>('reset_streaming'),
   sendChat: (
@@ -79,4 +83,12 @@ export function onModelsUpdated(fn: (models: string[]) => void) {
 
 export function onSystemEvent(fn: (kind: string) => void) {
   return listen<string>('system-event', (e) => fn(e.payload))
+}
+
+export function onToolRequest(fn: (p: ToolRequestPayload) => void) {
+  return listen<ToolRequestPayload>('tool-request', (e) => fn(e.payload))
+}
+
+export function onToolResult(fn: (p: ToolResultPayload) => void) {
+  return listen<ToolResultPayload>('tool-result', (e) => fn(e.payload))
 }

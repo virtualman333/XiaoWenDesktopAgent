@@ -1,6 +1,6 @@
 [package]
 name = "xiaowen-rust"
-version = "2.4.0"
+version = "2.5.0"
 edition = "2024"
 description = "小问助手 - Tauri v2 桌面 AI 智能体（Windows only）"
 
@@ -16,7 +16,7 @@ tauri = { version = "2", features = [] }
 tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "process"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls"] }
 futures-util = "0.3"
 base64 = "0.22"
@@ -32,7 +32,9 @@ windows = { version = "0.101", features = [
     "Win32_System_Threading",
     "Win32_System_DataExchange",
     "Win32_System_Ole",
+    "Win32_Graphics_Gdi",
     "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [profile.release]

@@ -70,6 +70,7 @@ pub fn default_config() -> Value {
         "ttsOpenaiModel": "tts-1",
         "ttsOpenaiVoice": "alloy",
         "ttsOpenaiKey": "",
+        "fullAccess": false,
         "agentEnabled": true,
         "agentUseTools": true,
         "agentUseMcp": true,

@@ -1,0 +1,439 @@
+//! Agent 内置工具集（Windows only）。
+//!
+//! 工具调用一律走「先确认、后执行」：fullAccess 只是免确认开关，
+//! 高危破坏性命令即使 fullAccess 开启也会被拦截。
+
+use base64::Engine;
+use serde_json::{Value, json};
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::process::Command;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Risk {
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Debug, Clone)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: Value,
+}
+
+/// OpenAI 兼容 tools schema（任务模式注入请求）。
+pub fn tools_schema() -> Value {
+    json!([
+      {
+        "type": "function",
+        "function": {
+          "name": "exec_command",
+          "description": "在用户本机 Windows 上执行一条 PowerShell 命令，并返回标准输出/错误。用于系统查询、诊断、运行脚本等。",
+          "parameters": {
+            "type": "object",
+            "properties": { "command": { "type": "string", "description": "要执行的 PowerShell 命令" } },
+            "required": ["command"]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "read_file",
+          "description": "读取本机文本文件（UTF-8），可指定起始行和行数。",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "path": { "type": "string" },
+              "offset": { "type": "integer", "description": "起始行号，从 1 开始" },
+              "limit": { "type": "integer", "description": "最多读取行数" }
+            },
+            "required": ["path"]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "write_file",
+          "description": "写入或覆盖本机文本文件（会自动创建父目录）。",
+          "parameters": {
+            "type": "object",
+            "properties": { "path": { "type": "string" }, "content": { "type": "string" } },
+            "required": ["path", "content"]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "list_dir",
+          "description": "列出本机目录内容（文件名、类型、大小）。",
+          "parameters": {
+            "type": "object",
+            "properties": { "path": { "type": "string" } },
+            "required": ["path"]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "search_files",
+          "description": "按文件名通配符递归搜索文件（最多返回 50 条）。",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "path": { "type": "string" },
+              "pattern": { "type": "string", "description": "通配符，如 *.rs" }
+            },
+            "required": ["path", "pattern"]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "get_system_info",
+          "description": "获取当前系统信息：操作系统、计算机名、CPU 核数、工作目录、用户主目录、非空网卡 IPv4。",
+          "parameters": { "type": "object", "properties": {} }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "screenshot",
+          "description": "截取当前主屏幕，返回 PNG 图片（data URL），用于看图问答。",
+          "parameters": { "type": "object", "properties": {} }
+        }
+      }
+    ])
+}
+
+/// 高风险破坏性命令特征：即使 fullAccess 开启也不自动放行。
+const HIGH_RISK_PATTERNS: [&str; 14] = [
+    "format ", "diskpart", "remove-item", "del /s", "del /f", "rmdir /s", "rd /s",
+    "reg delete", "stop-process", "taskkill", "shutdown", "restart-computer",
+    "bcdedit", "clear-disk",
+];
+
+pub fn classify_risk(name: &str, args: &Value) -> Risk {
+    match name {
+        "get_system_info" | "list_dir" | "read_file" | "search_files" | "screenshot" => Risk::Low,
+        "write_file" => Risk::Medium,
+        "exec_command" => {
+            let cmd = args.get("command").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+            if HIGH_RISK_PATTERNS.iter().any(|p| cmd.contains(p)) {
+                Risk::High
+            } else {
+                Risk::Medium
+            }
+        }
+        _ => Risk::High,
+    }
+}
+
+/// 工具确认卡片上的一句话摘要。
+pub fn summarize(name: &str, args: &Value) -> String {
+    match name {
+        "exec_command" => args
+            .get("command")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .chars()
+            .take(160)
+            .collect(),
+        "read_file" | "write_file" | "list_dir" => args
+            .get("path")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        "search_files" => format!(
+            "{} 中搜索 {}",
+            args.get("path").and_then(|v| v.as_str()).unwrap_or("."),
+            args.get("pattern").and_then(|v| v.as_str()).unwrap_or("*")
+        ),
+        _ => String::new(),
+    }
+}
+
+/// 执行工具；权限确认由 Agent 循环负责，高风险命令始终需要显式确认。
+pub async fn execute_tool(name: &str, args: &Value, _full_access: bool) -> Result<String, String> {
+    match name {
+        "exec_command" => exec_command(args).await,
+        "read_file" => read_file(args),
+        "write_file" => write_file(args),
+        "list_dir" => list_dir(args),
+        "search_files" => search_files(args),
+        "get_system_info" => get_system_info(),
+        "screenshot" => screenshot_data_url(),
+        _ => Err(format!("未知工具：{name}")),
+    }
+}
+
+fn str_arg(args: &Value, key: &str) -> Result<String, String> {
+    args.get(key)
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| format!("缺少参数：{key}"))
+}
+
+fn truncate(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        text.to_string()
+    } else {
+        let head: String = text.chars().take(max).collect();
+        format!("{head}\n…（输出已截断，共 {} 字符）", text.chars().count())
+    }
+}
+
+async fn exec_command(args: &Value) -> Result<String, String> {
+    let command = str_arg(args, "command")?;
+    let out = tokio::time::timeout(
+        Duration::from_secs(30),
+        Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &command])
+            .output(),
+    )
+    .await
+    .map_err(|_| "命令执行超时（30 秒）".to_string())?
+    .map_err(|e| format!("启动 PowerShell 失败：{e}"))?;
+    let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    if !stderr.trim().is_empty() {
+        text.push_str("\n[stderr]\n");
+        text.push_str(&stderr);
+    }
+    if !out.status.success() {
+        text.push_str(&format!("\n[exit code: {}]", out.status.code().unwrap_or(-1)));
+    }
+    Ok(truncate(text.trim(), 4000))
+}
+
+fn resolve_path(raw: &str) -> Result<PathBuf, String> {
+    let p = Path::new(raw);
+    if p.is_absolute() {
+        return Ok(p.to_path_buf());
+    }
+    let home = crate::core::config::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    Ok(home.join(p))
+}
+
+fn read_file(args: &Value) -> Result<String, String> {
+    let path = resolve_path(&str_arg(args, "path")?)?;
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("读取失败：{e}"))?;
+    let lines: Vec<&str> = text.lines().collect();
+    let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as usize;
+    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(200).clamp(1, 500) as usize;
+    let picked: Vec<String> = lines
+        .iter()
+        .skip(offset - 1)
+        .take(limit)
+        .enumerate()
+        .map(|(i, l)| format!("{}: {l}", offset + i))
+        .collect();
+    Ok(truncate(&picked.join("\n"), 6000))
+}
+
+fn write_file(args: &Value) -> Result<String, String> {
+    let path = resolve_path(&str_arg(args, "path")?)?;
+    let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+    }
+    std::fs::write(&path, content).map_err(|e| format!("写入失败：{e}"))?;
+    Ok(format!("已写入 {}（{} 字符）", path.display(), content.chars().count()))
+}
+
+fn list_dir(args: &Value) -> Result<String, String> {
+    let path = resolve_path(&str_arg(args, "path")?)?;
+    let mut lines = Vec::new();
+    for entry in std::fs::read_dir(&path).map_err(|e| format!("列目录失败：{e}"))? {
+        let e = entry.map_err(|e| e.to_string())?;
+        let meta = e.metadata().map_err(|e| e.to_string())?;
+        let kind = if meta.is_dir() { "DIR " } else { "FILE" };
+        lines.push(format!("{kind} {:>10}  {}", meta.len(), e.file_name().to_string_lossy()));
+    }
+    lines.sort();
+    Ok(truncate(&lines.join("\n"), 4000))
+}
+
+fn search_files(args: &Value) -> Result<String, String> {
+    let root = resolve_path(&str_arg(args, "path")?)?;
+    let pattern = str_arg(args, "pattern")?;
+    let mut out = Vec::new();
+    fn walk(dir: &Path, pattern: &str, out: &mut Vec<String>) {
+        if out.len() >= 50 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for e in entries.flatten() {
+            if out.len() >= 50 {
+                break;
+            }
+            let name = e.file_name().to_string_lossy().to_string();
+            if matches_glob(&name, pattern) {
+                out.push(e.path().display().to_string());
+            }
+            if e.path().is_dir() && !name.starts_with('.') {
+                walk(&e.path(), pattern, out);
+            }
+        }
+    }
+    walk(&root, &pattern, &mut out);
+    if out.is_empty() {
+        Ok("没有匹配的文件".into())
+    } else {
+        Ok(out.join("\n"))
+    }
+}
+
+fn matches_glob(name: &str, pattern: &str) -> bool {
+    let p = pattern.to_ascii_lowercase();
+    let n = name.to_ascii_lowercase();
+    if let Some(rest) = p.strip_prefix('*').and_then(|s| s.strip_suffix('*')) {
+        n.contains(rest)
+    } else if let Some(rest) = p.strip_prefix('*') {
+        n.ends_with(rest)
+    } else if let Some(rest) = p.strip_suffix('*') {
+        n.starts_with(rest)
+    } else {
+        n == p
+    }
+}
+
+fn get_system_info() -> Result<String, String> {
+    let home = crate::core::config::home_dir().unwrap_or_default();
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let mut info = format!(
+        "OS: {} {}\nCPU cores: {}\nUser profile: {}\nCWD: {}\nIPv4: ",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
+        home.display(),
+        cwd.display()
+    );
+    if let Ok(out) = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command",
+            "(Get-NetIPAddress -AddressFamily IPv4 | Where-Object {$_.IPAddress -ne '127.0.0.1'} | Select-Object -ExpandProperty IPAddress) -join ', '"])
+        .output()
+    {
+        info.push_str(String::from_utf8_lossy(&out.stdout).trim());
+    }
+    Ok(info)
+}
+
+/// Win32 GDI 截取主屏幕并编码 PNG data URL。
+#[cfg(target_os = "windows")]
+fn screenshot_data_url() -> Result<String, String> {
+    use windows::Win32::Graphics::Gdi::{
+        BITMAPINFOHEADER, BI_RGB, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
+        DeleteDC, DeleteObject, DIB_RGB_COLORS, GetDC, GetDIBits, ReleaseDC, SRCCOPY,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+
+    unsafe {
+        let w = GetSystemMetrics(SM_CXSCREEN);
+        let h = GetSystemMetrics(SM_CYSCREEN);
+        let hdc = GetDC(None);
+        let mdc = CreateCompatibleDC(Some(hdc));
+        let bmp = CreateCompatibleBitmap(hdc, w, h);
+        let old = windows::Win32::Graphics::Gdi::SelectObject(mdc, bmp.into());
+        BitBlt(mdc, 0, 0, w, h, Some(hdc), 0, 0, SRCCOPY)
+            .map_err(|e| format!("截屏失败：{e}"))?;
+        let mut bi = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h, // 顶向下
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        };
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        let rows = GetDIBits(
+            mdc,
+            bmp,
+            0,
+            h as u32,
+            Some(buf.as_mut_ptr().cast()),
+            &mut windows::Win32::Graphics::Gdi::BITMAPINFO {
+                bmiHeader: bi,
+                bmiColors: [Default::default()],
+            },
+            DIB_RGB_COLORS,
+        );
+        let _ = &mut bi;
+        windows::Win32::Graphics::Gdi::SelectObject(mdc, old);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(mdc);
+        ReleaseDC(None, hdc);
+        if rows == 0 {
+            return Err("GetDIBits 读取屏幕像素失败".into());
+        }
+        for px in buf.as_chunks_mut::<4>().0 {
+            px.swap(0, 2); // BGRA -> RGBA
+            px[3] = 255;
+        }
+        let rgba = image::RgbaImage::from_raw(w as u32, h as u32, buf)
+            .ok_or("构造图片失败")?;
+        let mut cursor = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(rgba)
+            .write_to(&mut cursor, image::ImageFormat::Png)
+            .map_err(|e| e.to_string())?;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(cursor.into_inner());
+        Ok(format!("data:image/png;base64,{b64}"))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn screenshot_data_url() -> Result<String, String> {
+    Err("截图仅支持 Windows".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_tool_risk() {
+        assert_eq!(classify_risk("read_file", &json!({"path":"a.txt"})), Risk::Low);
+        assert_eq!(classify_risk("exec_command", &json!({"command":"ipconfig"})), Risk::Medium);
+        assert_eq!(
+            classify_risk("exec_command", &json!({"command":"Remove-Item -Recurse C:\\"})),
+            Risk::High
+        );
+        assert_eq!(classify_risk("write_file", &json!({"path":"a"})), Risk::Medium);
+    }
+
+    #[test]
+    fn matches_simple_globs() {
+        assert!(matches_glob("main.rs", "*.rs"));
+        assert!(matches_glob("Cargo.lock", "Cargo*"));
+        assert!(matches_glob("test_config.json", "*config*"));
+        assert!(!matches_glob("main.rs", "*.toml"));
+    }
+
+    #[tokio::test]
+    async fn exec_command_and_system_info_work() {
+        let out = execute_tool("exec_command", &json!({"command":"Write-Output 'agent-ok'"}), true)
+            .await
+            .unwrap();
+        assert!(out.contains("agent-ok"), "unexpected output: {out}");
+        let info = execute_tool("get_system_info", &json!({}), true).await.unwrap();
+        assert!(info.contains("OS: windows"));
+    }
+
+    #[test]
+    fn tools_schema_contains_core_tools() {
+        let s = tools_schema().to_string();
+        for name in ["exec_command", "read_file", "write_file", "list_dir", "search_files", "get_system_info", "screenshot"] {
+            assert!(s.contains(name), "missing tool {name}");
+        }
+    }
+}

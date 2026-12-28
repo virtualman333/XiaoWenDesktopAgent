@@ -75,3 +75,22 @@ export interface DonePayload {
   text: string
   elapsedMs: number
 }
+
+export interface ToolRequestPayload {
+  sessionId: string
+  taskId: string
+  callId: string
+  name: string
+  arguments: Record<string, unknown>
+  risk: 'low' | 'medium' | 'high'
+  summary: string
+}
+
+export interface ToolResultPayload {
+  sessionId: string
+  taskId: string
+  callId: string
+  name: string
+  ok: boolean
+  output: string
+}
