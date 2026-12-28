@@ -7,6 +7,7 @@ import type { ChatMessageUi } from '../types'
 const props = defineProps<{
   message: ChatMessageUi
   streaming: boolean
+  queued?: boolean
 }>()
 
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true })
@@ -24,6 +25,9 @@ const rendered = computed(() => md.render(props.message.text || ''))
       <span v-if="message.elapsedMs" class="text-[11px]" style="color: var(--muted)">
         已处理 {{ Math.max(1, Math.round(message.elapsedMs / 1000)) }} s
       </span>
+      <span v-else-if="message.interrupted" class="text-[11px]" style="color: var(--muted)">
+        已中断
+      </span>
       <span
         v-else-if="streaming"
         class="flex items-center gap-1 text-[11px]"
@@ -32,6 +36,7 @@ const rendered = computed(() => md.render(props.message.text || ''))
         <Loader2 :size="11" class="animate-spin" />
         {{ message.reasoningChars ? `思考中（${message.reasoningChars} 字）` : '思考中…' }}
       </span>
+      <span v-else-if="queued" class="text-[11px]" style="color: var(--muted)">排队中…</span>
     </div>
 
     <div
@@ -40,6 +45,13 @@ const rendered = computed(() => md.render(props.message.text || ''))
       style="color: var(--muted)"
     >
       等待模型响应…
+    </div>
+    <div
+      v-else-if="!message.text && queued"
+      class="text-[13px]"
+      style="color: var(--muted)"
+    >
+      排队中…
     </div>
     <div
       v-else-if="message.error"

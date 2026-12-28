@@ -7,6 +7,8 @@ import type {
   PasteAttachment,
   ReasoningPayload,
   UiChatMessage,
+  Workspace,
+  ChatSession,
 } from './types'
 
 export const api = {
@@ -19,15 +21,40 @@ export const api = {
   refreshModels: () => invoke<string[]>('refresh_models'),
   readClipboardAttachments: () =>
     invoke<PasteAttachment[]>('read_clipboard_attachments'),
+  saveWorkspaceState: (workspaces: Workspace[], sessions: ChatSession[]) =>
+    invoke<void>('save_workspace_state', {
+      workspaces: workspaces.map(({ id, name }) => ({ id, name })),
+      sessions: sessions.map((s) => ({
+        id: s.id,
+        workspaceId: s.workspaceId,
+        title: s.title,
+        updatedAt: s.updatedAt,
+        messages: s.messages.map((m) => ({
+          id: m.id,
+          role: m.role,
+          text: m.text,
+          // 图片 data URL 不落盘，避免 config.json 膨胀；保留附件名作为提示
+          attachments: m.attachments.map((a) =>
+            a.kind === 'image'
+              ? { kind: 'image', name: a.name, dataUrl: '' }
+              : { kind: 'video', name: a.name, path: a.path },
+          ),
+          elapsedMs: m.elapsedMs ?? null,
+          error: m.error ?? false,
+          interrupted: m.interrupted ?? false,
+        })),
+      })),
+    }),
   appendHistory: (entry: Record<string, unknown>) =>
     invoke<void>('append_chat_history', { entry }),
   stopChat: () => invoke<void>('stop_chat'),
   sendChat: (
     sessionId: string,
+    taskId: string,
     messages: UiChatMessage[],
     attachments: PasteAttachment[],
   ) =>
-    invoke<void>('send_chat', { sessionId, messages, attachments }),
+    invoke<void>('send_chat', { sessionId, taskId, messages, attachments }),
 }
 
 export function onChatDelta(fn: (p: DeltaPayload) => void) {

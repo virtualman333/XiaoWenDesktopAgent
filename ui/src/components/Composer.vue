@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { ArrowUp, Check, ChevronDown, Film, Paperclip, Plus, Square, X } from '@lucide/vue'
+import { ArrowUp, Check, ChevronDown, Film, Paperclip, Plus, Square, X, Zap } from '@lucide/vue'
 import { api } from '../api'
 import type { PasteAttachment } from '../types'
 
@@ -8,12 +8,14 @@ const props = defineProps<{
   model: string
   models: string[]
   streaming: boolean
+  hasQueue: boolean
   pending: PasteAttachment[]
   status: string
 }>()
 
 const emit = defineEmits<{
   send: [text: string]
+  interrupt: [text: string]
   stop: []
   selectModel: [model: string]
   addAttachments: [items: PasteAttachment[]]
@@ -37,9 +39,16 @@ async function onPaste(e: ClipboardEvent) {
 
 function onSubmit() {
   const text = draft.value.trim()
-  if (props.streaming || (!text && !props.pending.length)) return
+  if (!text && !props.pending.length) return
   draft.value = ''
   emit('send', text)
+}
+
+function onInterrupt() {
+  const text = draft.value.trim()
+  if (!text && !props.pending.length) return
+  draft.value = ''
+  emit('interrupt', text)
 }
 
 function onKeydown(e: KeyboardEvent) {
@@ -104,7 +113,7 @@ watch(
         v-model="draft"
         rows="2"
         class="w-full resize-none bg-transparent text-[14px] leading-relaxed outline-none placeholder:text-[var(--muted)]"
-        placeholder="今天帮你做些什么？Ctrl+V 粘贴图片或视频，Enter 发送"
+        placeholder="今天帮你做些什么？Ctrl+V 粘贴图片或视频，Enter 加入队列"
         @keydown="onKeydown"
         @paste="onPaste"
       />
@@ -125,6 +134,15 @@ watch(
         </div>
 
         <div class="flex items-center gap-2">
+          <button
+            v-if="hasQueue || streaming"
+            class="flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] transition-colors hover:bg-[var(--hover)]"
+            style="border-color: var(--border); color: var(--brand)"
+            title="中断当前生成，立即执行这条消息"
+            @click="onInterrupt"
+          >
+            <Zap :size="12" /> 插话
+          </button>
           <div class="relative">
             <button
               class="flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[12px] transition-colors hover:bg-[var(--hover)]"
@@ -164,7 +182,7 @@ watch(
             v-else
             class="flex h-8 w-8 items-center justify-center rounded-full text-white transition-opacity hover:opacity-85"
             style="background: var(--text)"
-            title="发送 (Enter)"
+            title="加入发送队列 (Enter)"
             @click="onSubmit"
           >
             <ArrowUp :size="16" color="var(--bg)" />

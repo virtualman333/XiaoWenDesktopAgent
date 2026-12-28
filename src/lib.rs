@@ -52,6 +52,7 @@ pub fn run() -> Result<(), String> {
             commands::select_model,
             commands::refresh_models,
             commands::read_clipboard_attachments,
+            commands::save_workspace_state,
             commands::append_chat_history,
             commands::stop_chat,
             commands::send_chat,

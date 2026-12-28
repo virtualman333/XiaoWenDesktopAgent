@@ -126,6 +126,8 @@ pub fn default_config() -> Value {
         "watchPet": true,
         "watchSpeak": false,
         "watchOpenPanel": false,
+        "workspaces": [],
+        "sessions": [],
         "history": [],
         "maxHistory": 200,
         "setupDone": false

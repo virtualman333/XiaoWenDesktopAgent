@@ -11,44 +11,151 @@ import {
   onModelsUpdated,
   onSystemEvent,
 } from './api'
+import {
+  buildHistory,
+  insertTask,
+  moveTask,
+  promoteInterrupt as promoteTask,
+  removeTask,
+} from './queue'
 import type {
   Bootstrap,
+  ChatMessageUi,
   ChatSession,
   PasteAttachment,
+  QueuedTask,
   UiChatMessage,
+  Workspace,
 } from './types'
 
 const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-const makeSession = (): ChatSession => ({ id: uid(), title: '新对话', messages: [] })
+const DEFAULT_WORKSPACE: Workspace = { id: 'default', name: '默认空间' }
+const makeSession = (workspaceId: string): ChatSession => ({
+  id: uid(),
+  workspaceId,
+  title: '新对话',
+  messages: [],
+  updatedAt: Date.now(),
+})
 
 const config = ref<Record<string, unknown>>({})
-const sessions = ref<ChatSession[]>([makeSession()])
-const activeId = ref(sessions.value[0].id)
+const workspaces = ref<Workspace[]>([DEFAULT_WORKSPACE])
+const activeWorkspaceId = ref(
+  localStorage.getItem('xiaowen-workspace') || DEFAULT_WORKSPACE.id,
+)
+const allSessions = ref<ChatSession[]>([])
+const activeId = ref(localStorage.getItem('xiaowen-session') || '')
+const queue = ref<QueuedTask[]>([])
+const activeTask = ref<QueuedTask | null>(null)
 const model = ref('deepseek-chat')
 const models = ref<string[]>([])
 const pending = ref<PasteAttachment[]>([])
-const streaming = ref(false)
 const status = ref('就绪')
 const health = ref('')
 const settingsOpen = ref(false)
 const dark = ref(localStorage.getItem('xiaowen-theme') === 'dark')
-watch(dark, (v) => document.documentElement.classList.toggle('dark', v), { immediate: true })
 
-const activeSession = computed(
-  () => sessions.value.find((s) => s.id === activeId.value) ?? sessions.value[0],
+watch(dark, (v) => document.documentElement.classList.toggle('dark', v), { immediate: true })
+watch(activeWorkspaceId, (v) => localStorage.setItem('xiaowen-workspace', v))
+watch(activeId, (v) => localStorage.setItem('xiaowen-session', v))
+
+const workspaceSessions = computed(() =>
+  allSessions.value
+    .filter((s) => s.workspaceId === activeWorkspaceId.value)
+    .sort((a, b) => b.updatedAt - a.updatedAt),
 )
+const activeSession = computed(
+  () =>
+    allSessions.value.find((s) => s.id === activeId.value) ??
+    workspaceSessions.value[0] ??
+    makeSession(activeWorkspaceId.value),
+)
+const activeQueue = computed(() =>
+  queue.value.filter((t) => t.sessionId === activeSession.value.id),
+)
+const streaming = computed(() => activeTask.value?.sessionId === activeSession.value.id)
 
 let unsubscribers: Array<() => void> = []
+let saveTimer: number | undefined
+
+function persistSoon() {
+  if (saveTimer) clearTimeout(saveTimer)
+  saveTimer = window.setTimeout(() => {
+    void api.saveWorkspaceState(workspaces.value, allSessions.value).catch(() => {})
+  }, 400)
+}
+
+function ensureActiveSession() {
+  if (!workspaces.value.some((w) => w.id === activeWorkspaceId.value)) {
+    activeWorkspaceId.value = workspaces.value[0]?.id ?? DEFAULT_WORKSPACE.id
+  }
+  if (!allSessions.value.some((s) => s.id === activeId.value && s.workspaceId === activeWorkspaceId.value)) {
+    const first = workspaceSessions.value[0]
+    if (first) activeId.value = first.id
+    else {
+      const s = makeSession(activeWorkspaceId.value)
+      allSessions.value.push(s)
+      activeId.value = s.id
+      persistSoon()
+    }
+  }
+}
+
+function restoreWorkspaceState(cfg: Record<string, unknown>) {
+  const ws = cfg.workspaces
+  if (Array.isArray(ws)) {
+    const parsed = ws.filter(
+      (x): x is Workspace =>
+        !!x && typeof x === 'object' && typeof (x as Workspace).id === 'string' && typeof (x as Workspace).name === 'string',
+    )
+    if (parsed.length) workspaces.value = parsed
+  }
+  const ss = cfg.sessions
+  if (Array.isArray(ss)) {
+    const parsed: ChatSession[] = []
+    for (const raw of ss) {
+      if (!raw || typeof raw !== 'object') continue
+      const s = raw as Partial<ChatSession>
+      if (typeof s.id !== 'string' || typeof s.workspaceId !== 'string') continue
+      if (!workspaces.value.some((w) => w.id === s.workspaceId)) continue
+      parsed.push({
+        id: s.id,
+        workspaceId: s.workspaceId,
+        title: typeof s.title === 'string' ? s.title : '新对话',
+        updatedAt: typeof s.updatedAt === 'number' ? s.updatedAt : Date.now(),
+        messages: Array.isArray(s.messages)
+          ? s.messages
+              .filter((m): m is ChatMessageUi => !!m && typeof m.text === 'string' && (m.role === 'user' || m.role === 'assistant'))
+              .map((m) => ({
+                id: typeof m.id === 'string' ? m.id : uid(),
+                role: m.role,
+                text: m.text,
+                attachments: Array.isArray(m.attachments) ? m.attachments : [],
+                elapsedMs: m.elapsedMs ?? undefined,
+                error: m.error ?? false,
+                interrupted: m.interrupted ?? false,
+              }))
+          : [],
+      })
+    }
+    allSessions.value = parsed
+  }
+  ensureActiveSession()
+}
 
 function applyBootstrap(b: Bootstrap) {
   config.value = b.config
   model.value = String(b.config.model ?? model.value)
   if (b.models.length) models.value = b.models
   health.value = b.health
-  if (!streaming.value) status.value = b.hotkeyError ? `热键降级：${b.hotkeyError}` : '就绪'
+  restoreWorkspaceState(b.config)
+  if (activeTask.value === null) {
+    status.value = b.hotkeyError ? `热键降级：${b.hotkeyError}` : '就绪'
+  }
 }
 
 onMounted(async () => {
+  ensureActiveSession()
   try {
     applyBootstrap(await api.bootstrap())
     if (status.value === '就绪') await refreshModels(true)
@@ -58,28 +165,43 @@ onMounted(async () => {
 
   unsubscribers = await Promise.all([
     onChatDelta((p) => {
-      const s = sessions.value.find((x) => x.id === p.sessionId)
-      const last = s?.messages.at(-1)
-      if (s && last && last.role === 'assistant') last.text += p.delta
+      const task = activeTask.value?.id === p.taskId ? activeTask.value : queue.value.find((t) => t.id === p.taskId)
+      const s = allSessions.value.find((x) => x.id === p.sessionId)
+      const msg = s?.messages.find((m) => m.id === task?.assistantMessageId)
+      if (msg) msg.text += p.delta
     }),
     onChatReasoning((p) => {
-      const s = sessions.value.find((x) => x.id === p.sessionId)
-      const last = s?.messages.at(-1)
-      if (s && last && last.role === 'assistant') last.reasoningChars = p.chars
+      const task = activeTask.value?.id === p.taskId ? activeTask.value : queue.value.find((t) => t.id === p.taskId)
+      const s = allSessions.value.find((x) => x.id === p.sessionId)
+      const msg = s?.messages.find((m) => m.id === task?.assistantMessageId)
+      if (msg) msg.reasoningChars = p.chars
     }),
     onChatDone((p) => {
-      streaming.value = false
-      const s = sessions.value.find((x) => x.id === p.sessionId)
-      const last = s?.messages.at(-1)
-      if (s && last && last.role === 'assistant') {
-        last.elapsedMs = p.elapsedMs
-        if (!p.ok && !last.text) {
-          last.text = `请求失败：${p.text}`
-          last.error = true
+      const finished = activeTask.value?.id === p.taskId ? activeTask.value : null
+      const s = allSessions.value.find((x) => x.id === p.sessionId)
+      const msg = s?.messages.find((m) => m.id === finished?.assistantMessageId)
+      if (msg) {
+        msg.elapsedMs = p.elapsedMs
+        if (!p.ok && p.text === '已停止') {
+          msg.interrupted = true
+          if (!msg.text) msg.text = '（已中断）'
+        } else if (!p.ok && !msg.text) {
+          msg.text = `请求失败：${p.text}`
+          msg.error = true
         }
       }
-      status.value = p.ok ? '已完成' : p.text
-      void api.appendHistory({ role: 'assistant', content: p.text, ts: Date.now() }).catch(() => {})
+      activeTask.value = null
+      const wasInterrupted = queue.value.some((t) => t.interrupt)
+      if (!p.ok && p.text === '已停止' && wasInterrupted) {
+        status.value = '已中断，立即执行插话…'
+      } else if (p.ok) {
+        status.value = queue.value.length ? '已完成，继续执行队列…' : '已完成'
+      } else {
+        status.value = p.text
+      }
+      persistSoon()
+      if (finished) void api.appendHistory({ role: 'assistant', content: p.text, ts: Date.now() }).catch(() => {})
+      pump()
     }),
     onModelsUpdated((list) => {
       models.value = list
@@ -92,26 +214,86 @@ onMounted(async () => {
   ])
 })
 
-onUnmounted(() => unsubscribers.forEach((fn) => fn()))
+onUnmounted(() => {
+  unsubscribers.forEach((fn) => fn())
+  if (saveTimer) clearTimeout(saveTimer)
+})
 
-function toggleTheme() {
-  dark.value = !dark.value
-  localStorage.setItem('xiaowen-theme', dark.value ? 'dark' : 'light')
+// ---- 工作空间 ----
+function switchWorkspace(id: string) {
+  if (!workspaces.value.some((w) => w.id === id)) return
+  activeWorkspaceId.value = id
+  ensureActiveSession()
+  pending.value = []
+  status.value = `已切换到「${workspaces.value.find((w) => w.id === id)?.name}」`
 }
 
+function createWorkspace(name: string) {
+  const trimmed = name.trim()
+  if (!trimmed) return
+  const ws: Workspace = { id: uid(), name: trimmed }
+  workspaces.value.push(ws)
+  activeWorkspaceId.value = ws.id
+  const s = makeSession(ws.id)
+  allSessions.value.push(s)
+  activeId.value = s.id
+  pending.value = []
+  status.value = `已创建工作空间「${trimmed}」`
+  persistSoon()
+}
+
+function renameWorkspace(id: string, name: string) {
+  const trimmed = name.trim()
+  const ws = workspaces.value.find((w) => w.id === id)
+  if (!ws || !trimmed) return
+  ws.name = trimmed
+  status.value = `已重命名为「${trimmed}」`
+  persistSoon()
+}
+
+function deleteWorkspace(id: string) {
+  if (workspaces.value.length <= 1) {
+    status.value = '至少保留一个工作空间'
+    return
+  }
+  if (activeTask.value && allSessions.value.find((s) => s.id === activeTask.value?.sessionId)?.workspaceId === id) {
+    status.value = '该空间有任务正在生成，无法删除'
+    return
+  }
+  const removeIds = new Set(allSessions.value.filter((s) => s.workspaceId === id).map((s) => s.id))
+  queue.value = queue.value.filter((t) => !removeIds.has(t.sessionId))
+  allSessions.value = allSessions.value.filter((s) => s.workspaceId !== id)
+  workspaces.value = workspaces.value.filter((w) => w.id !== id)
+  if (activeWorkspaceId.value === id) activeWorkspaceId.value = workspaces.value[0].id
+  ensureActiveSession()
+  status.value = '已删除工作空间'
+  persistSoon()
+}
+
+// ---- 会话 ----
 function newSession() {
-  if (streaming.value) return
-  const s = makeSession()
-  sessions.value.unshift(s)
+  const s = makeSession(activeWorkspaceId.value)
+  allSessions.value.unshift(s)
   activeId.value = s.id
   pending.value = []
   status.value = '已新建对话'
+  persistSoon()
 }
 
 function selectSession(id: string) {
-  if (streaming.value) return
   activeId.value = id
   pending.value = []
+  persistSoon()
+}
+
+function removeSession(id: string) {
+  if (queue.value.some((t) => t.sessionId === id) || activeTask.value?.sessionId === id) {
+    status.value = '该会话有队列任务，无法删除'
+    return
+  }
+  allSessions.value = allSessions.value.filter((s) => s.id !== id)
+  ensureActiveSession()
+  persistSoon()
 }
 
 async function refreshModels(silent = false) {
@@ -135,37 +317,84 @@ async function selectModel(m: string) {
   }
 }
 
-async function send(text: string) {
-  if (streaming.value) return
-  const attachments = pending.value.splice(0)
+// ---- 发送队列 ----
+function enqueue(text: string, attachments: PasteAttachment[], interrupt = false) {
+  if (!config.value.apiKeySet && !String(config.value.apiKey || '').trim()) {
+    status.value = '请先在设置里配置 API Key'
+    return
+  }
+  const session = activeSession.value
   const body = text || '看看这个附件'
-  const s = activeSession.value
-  if (s.messages.length === 0) {
-    s.title = (text || '多媒体对话').slice(0, 18)
+  if (session.messages.length === 0) {
+    session.title = (text || '多媒体对话').slice(0, 18)
   }
-  const userId = uid()
-  const assistantId = uid()
-  s.messages.push({ id: userId, role: 'user', text: body, attachments })
-  s.messages.push({ id: assistantId, role: 'assistant', text: '', attachments: [] })
-
-  const history: UiChatMessage[] = s.messages
-    .filter((m) => m.id !== assistantId && !!m.text.trim())
-    .map((m) => ({ role: m.role, text: m.text }))
-  void api.appendHistory({ role: 'user', content: body, ts: Date.now() }).catch(() => {})
-
-  streaming.value = true
-  status.value = '思考中…'
-  try {
-    await api.sendChat(s.id, history, attachments)
-  } catch (e) {
-    streaming.value = false
-    const last = s.messages.at(-1)
-    if (last && last.role === 'assistant' && !last.text) {
-      last.text = `请求失败：${String(e)}`
-      last.error = true
-    }
-    status.value = String(e)
+  session.updatedAt = Date.now()
+  const userMessageId = uid()
+  const assistantMessageId = uid()
+  const userMsg: ChatMessageUi = { id: userMessageId, role: 'user', text: body, attachments }
+  const assistantMsg: ChatMessageUi = { id: assistantMessageId, role: 'assistant', text: '', attachments: [] }
+  if (interrupt) {
+    assistantMsg.interrupted = false
   }
+  session.messages.push(userMsg, assistantMsg)
+
+  const task: QueuedTask = {
+    id: uid(),
+    sessionId: session.id,
+    text: body,
+    attachments,
+    userMessageId,
+    assistantMessageId,
+    interrupt,
+  }
+  queue.value = insertTask(queue.value, task, interrupt)
+  if (interrupt) {
+    if (activeTask.value) void api.stopChat()
+    status.value = '插话已插队，正在中断当前生成…'
+  } else {
+    status.value = `已加入队列（${queue.value.length} 项）`
+  }
+  persistSoon()
+  pump()
+}
+
+/** 串行调度：同一时刻只跑一条；上下文取该任务占位前的完整会话历史，天然连续。 */
+function pump() {
+  if (activeTask.value !== null || queue.value.length === 0) return
+  const task = queue.value.shift()!
+  activeTask.value = task
+  const s = allSessions.value.find((x) => x.id === task.sessionId)
+  if (!s) {
+    activeTask.value = null
+    pump()
+    return
+  }
+  const history: UiChatMessage[] = buildHistory(s.messages, task.assistantMessageId)
+  status.value = task.interrupt ? '插话执行中…' : '思考中…'
+  void api
+    .sendChat(task.sessionId, task.id, history, task.attachments)
+    .catch((e) => handleLocalFailure(task, String(e)))
+}
+
+function handleLocalFailure(task: QueuedTask, err: string) {
+  if (activeTask.value?.id !== task.id) return
+  const s = allSessions.value.find((x) => x.id === task.sessionId)
+  const msg = s?.messages.find((m) => m.id === task.assistantMessageId)
+  if (msg && !msg.text) {
+    msg.text = `请求失败：${err}`
+    msg.error = true
+  }
+  activeTask.value = null
+  status.value = err
+  pump()
+}
+
+function send(text: string) {
+  enqueue(text, pending.value.splice(0), false)
+}
+
+function sendInterrupt(text: string) {
+  enqueue(text, pending.value.splice(0), true)
 }
 
 async function stopChat() {
@@ -177,15 +406,58 @@ async function stopChat() {
   }
 }
 
+function removeQueueTask(id: string) {
+  const task = queue.value.find((t) => t.id === id)
+  if (!task) return
+  queue.value = removeTask(queue.value, id)
+  const s = allSessions.value.find((x) => x.id === task.sessionId)
+  if (s) {
+    s.messages = s.messages.filter(
+      (m) => m.id !== task.userMessageId && m.id !== task.assistantMessageId,
+    )
+  }
+  status.value = `已删除队列项（剩余 ${queue.value.length} 项）`
+  persistSoon()
+}
+
+function moveQueueTask(id: string, delta: number) {
+  const next = moveTask(queue.value, id, delta)
+  if (next === queue.value) return
+  queue.value = next
+  status.value = '已调整队列顺序'
+}
+
+function promoteInterrupt(id: string) {
+  const next = promoteTask(queue.value, id)
+  if (next === queue.value) return
+  queue.value = next
+  if (activeTask.value) void api.stopChat()
+  status.value = '已插话，正在中断当前生成…'
+}
+
+function clearQueue() {
+  for (const task of queue.value) {
+    const s = allSessions.value.find((x) => x.id === task.sessionId)
+    if (s) {
+      s.messages = s.messages.filter(
+        (m) => m.id !== task.userMessageId && m.id !== task.assistantMessageId,
+      )
+    }
+  }
+  queue.value = []
+  status.value = '已清空队列'
+  persistSoon()
+}
+
 function addAttachments(items: PasteAttachment[]) {
   pending.value.push(...items)
-  status.value = `已附加 ${pending.value.length} 个文件，按 Enter 发送`
+  status.value = `已附加 ${pending.value.length} 个文件，按 Enter 加入队列`
 }
 
 function removeAttachment(idx: number) {
   pending.value.splice(idx, 1)
   status.value = pending.value.length
-    ? `已附加 ${pending.value.length} 个文件，按 Enter 发送`
+    ? `已附加 ${pending.value.length} 个文件，按 Enter 加入队列`
     : '就绪'
 }
 </script>
@@ -193,13 +465,20 @@ function removeAttachment(idx: number) {
 <template>
   <div :class="dark ? 'dark' : ''" class="flex h-full w-full">
     <Sidebar
-      :sessions="sessions"
-      :active-id="activeId"
+      :workspaces="workspaces"
+      :active-workspace-id="activeWorkspaceId"
+      :sessions="workspaceSessions"
+      :active-id="activeSession.id"
       :dark="dark"
       :health="health"
+      @switch-workspace="switchWorkspace"
+      @create-workspace="createWorkspace"
+      @rename-workspace="renameWorkspace"
+      @delete-workspace="deleteWorkspace"
       @new-session="newSession"
       @select="selectSession"
-      @toggle-theme="toggleTheme"
+      @remove-session="removeSession"
+      @toggle-theme="dark = !dark"
       @open-settings="settingsOpen = true"
     />
     <Conversation
@@ -210,13 +489,20 @@ function removeAttachment(idx: number) {
       :pending="pending"
       :status="status"
       :dark="dark"
+      :queue="activeQueue"
+      :active-task="activeTask?.sessionId === activeSession.id ? activeTask : null"
       @send="send"
+      @interrupt="sendInterrupt"
       @stop="stopChat"
       @select-model="selectModel"
       @refresh-models="refreshModels()"
       @add-attachments="addAttachments"
       @remove-attachment="removeAttachment"
-      @toggle-theme="toggleTheme"
+      @remove-queue-task="removeQueueTask"
+      @move-queue-task="moveQueueTask"
+      @promote-interrupt="promoteInterrupt"
+      @clear-queue="clearQueue"
+      @toggle-theme="dark = !dark"
       @hint="status = $event"
     />
     <SettingsModal

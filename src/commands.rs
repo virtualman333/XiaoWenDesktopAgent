@@ -85,6 +85,7 @@ pub struct UiChatMessage {
 #[serde(rename_all = "camelCase")]
 pub struct DeltaPayload {
     pub session_id: String,
+    pub task_id: String,
     pub delta: String,
 }
 
@@ -92,6 +93,7 @@ pub struct DeltaPayload {
 #[serde(rename_all = "camelCase")]
 pub struct ReasoningPayload {
     pub session_id: String,
+    pub task_id: String,
     pub chars: usize,
 }
 
@@ -99,6 +101,7 @@ pub struct ReasoningPayload {
 #[serde(rename_all = "camelCase")]
 pub struct DonePayload {
     pub session_id: String,
+    pub task_id: String,
     pub ok: bool,
     pub text: String,
     pub elapsed_ms: u64,
@@ -205,6 +208,25 @@ pub fn append_chat_history(state: State<'_, AppState>, entry: Value) -> Result<(
     Ok(())
 }
 
+/// 持久化工作空间与会话列表（前端负责结构，Rust 只保证原子写盘与大小上限）。
+#[tauri::command]
+pub fn save_workspace_state(
+    state: State<'_, AppState>,
+    workspaces: Value,
+    sessions: Value,
+) -> Result<(), String> {
+    let mut cfg = state.cfg.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    cfg["workspaces"] = workspaces;
+    cfg["sessions"] = sessions;
+    state
+        .store
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .save(&cfg)?;
+    *state.cfg.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
+    Ok(())
+}
+
 #[tauri::command]
 pub fn stop_chat(state: State<'_, AppState>) -> Result<(), String> {
     state.cancel.store(true, Ordering::Relaxed);
@@ -216,6 +238,7 @@ pub async fn send_chat(
     app: AppHandle,
     state: State<'_, AppState>,
     session_id: String,
+    task_id: String,
     messages: Vec<UiChatMessage>,
     attachments: Vec<PasteAttachment>,
 ) -> Result<(), String> {
@@ -272,23 +295,34 @@ pub async fn send_chat(
     let cancel = Arc::clone(&state.cancel);
     let sent_at = Instant::now();
     let sid = session_id;
+    let tid = task_id;
 
     tokio::spawn(async move {
         let delta_app = app.clone();
         let reason_app = app.clone();
         let sid_delta = sid.clone();
+        let tid_delta = tid.clone();
         let sid_reason = sid.clone();
+        let tid_reason = tid.clone();
         let mut callbacks = ChatCallbacks {
             on_delta: move |d: &str| {
                 let _ = delta_app.emit(
                     "chat-delta",
-                    DeltaPayload { session_id: sid_delta.clone(), delta: d.to_string() },
+                    DeltaPayload {
+                        session_id: sid_delta.clone(),
+                        task_id: tid_delta.clone(),
+                        delta: d.to_string(),
+                    },
                 );
             },
             on_reasoning: move |chars: usize| {
                 let _ = reason_app.emit(
                     "chat-reasoning",
-                    ReasoningPayload { session_id: sid_reason.clone(), chars },
+                    ReasoningPayload {
+                        session_id: sid_reason.clone(),
+                        task_id: tid_reason.clone(),
+                        chars,
+                    },
                 );
             },
         };
@@ -310,6 +344,7 @@ pub async fn send_chat(
             "chat-done",
             DonePayload {
                 session_id: sid,
+                task_id: tid,
                 ok,
                 text,
                 elapsed_ms: sent_at.elapsed().as_millis() as u64,

@@ -27,26 +27,47 @@ export interface ChatMessageUi {
   reasoningChars?: number
   elapsedMs?: number
   error?: boolean
+  interrupted?: boolean
 }
 
 export interface ChatSession {
   id: string
+  workspaceId: string
   title: string
   messages: ChatMessageUi[]
+  updatedAt: number
+}
+
+export interface Workspace {
+  id: string
+  name: string
+}
+
+export interface QueuedTask {
+  id: string
+  sessionId: string
+  text: string
+  attachments: PasteAttachment[]
+  userMessageId: string
+  assistantMessageId: string
+  interrupt?: boolean
 }
 
 export interface DeltaPayload {
   sessionId: string
+  taskId: string
   delta: string
 }
 
 export interface ReasoningPayload {
   sessionId: string
+  taskId: string
   chars: number
 }
 
 export interface DonePayload {
   sessionId: string
+  taskId: string
   ok: boolean
   text: string
   elapsedMs: number
