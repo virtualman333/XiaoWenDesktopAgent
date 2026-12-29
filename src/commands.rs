@@ -812,6 +812,7 @@ where
             if text.trim().is_empty() {
                 return (false, "模型返回了空响应，请重试或切换模型".into());
             }
+            finalize_todos(app);
             return (true, text);
         }
         empty_retries = 0;
@@ -899,6 +900,10 @@ where
             } else {
                 (false, "用户拒绝执行该工具".into())
             };
+            // 模型未主动维护 TODO 时，成功执行工具后自动推进清单（完成当前步、开启下一步）
+            if ok && !matches!(call.name.as_str(), "todo_write" | "todo_read") {
+                advance_todos_if_unmanaged(app, started_at);
+            }
             let preview: String = output.chars().take(1200).collect();
             let _ = app.emit(
                 "tool-result",
@@ -947,7 +952,10 @@ where
     )
     .await
     {
-        Ok(t) if !t.trim().is_empty() => (true, t),
+        Ok(t) if !t.trim().is_empty() => {
+            finalize_todos(app);
+            (true, t)
+        }
         _ => (false, max_turns_exhausted_message().into()),
     }
 }
@@ -963,6 +971,45 @@ fn should_retry_empty_agent_turn<'a>(
         return None;
     }
     todo.items.iter().find(|i| i.status != "completed")
+}
+
+/// 仅当模型本轮未主动维护 TODO 时，替代它推进清单：完成当前步、开启下一步。
+fn advance_todos_if_unmanaged(app: &AppHandle, started_at: u64) {
+    let mut t = crate::core::todo::load();
+    if t.updated_at >= started_at || t.items.is_empty() {
+        return;
+    }
+    let mut changed = false;
+    if let Some(cur) = t.items.iter_mut().find(|i| i.status == "in_progress") {
+        cur.status = "completed".into();
+        changed = true;
+    }
+    if let Some(next) = t.items.iter_mut().find(|i| i.status == "pending") {
+        next.status = "in_progress".into();
+        changed = true;
+    }
+    if changed {
+        t.updated_at = crate::core::memory::now_secs();
+        let _ = crate::core::todo::save(&t);
+        let _ = app.emit("todo-updated", t);
+    }
+}
+
+/// 任务收尾时兜底：把残留 in_progress 标为 completed，不让 UI 永远转圈。
+fn finalize_todos(app: &AppHandle) {
+    let mut t = crate::core::todo::load();
+    let mut changed = false;
+    for item in &mut t.items {
+        if item.status == "in_progress" {
+            item.status = "completed".into();
+            changed = true;
+        }
+    }
+    if changed {
+        t.updated_at = crate::core::memory::now_secs();
+        let _ = crate::core::todo::save(&t);
+        let _ = app.emit("todo-updated", t);
+    }
 }
 
 fn max_turns_exhausted_message() -> &'static str {
@@ -1033,13 +1080,18 @@ async fn extract_memory(
 /// 模式系统提示：问答求快、任务求完整交付；用户自定义 systemPrompt 追加在后。
 fn mode_system_prompt(mode: &str, user_system: &str) -> String {
     let mut text = if mode == "qa" {
-        "当前为问答模式：直接、简洁地回答用户问题，不调用工具，不展开长篇产物，快速响应。"
+        "当前为问答模式：直接、简洁地回答用户问题，不调用工具，不展开长篇产物，快速响应。".to_string()
     } else if mode == "plan" {
-        "当前为计划模式：只输出清晰、可执行的编号分步计划（含目标、关键步骤、需要的工具与验收标准），不要调用工具、不要直接执行。"
+        format!(
+            "当前为计划模式：只输出清晰、可执行的编号分步计划（含目标、关键步骤、需要的工具与验收标准），不要调用工具、不要直接执行。\n\n{}",
+            crate::core::prompt::plan_prompt()
+        )
     } else {
-        "当前为任务模式：可以调用工具、分步执行并交付完整产物，输出结构化结果。复杂任务先用 todo_write 建立任务清单，逐步更新 in_progress / completed，长任务请给工具设置足够的 timeout_sec。"
-    }
-    .to_string();
+        format!(
+            "当前为任务模式：可以调用工具、分步执行并交付完整产物，输出结构化结果。\n\n{}",
+            crate::core::prompt::task_prompt()
+        )
+    };
     if !user_system.is_empty() {
         text.push('\n');
         text.push_str(user_system);
