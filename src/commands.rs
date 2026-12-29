@@ -559,8 +559,8 @@ pub async fn send_chat(
             bool_of(&cfg, "fullAccess", true),
             cfg.get("orchMaxTasks")
                 .and_then(|v| v.as_i64())
-                .unwrap_or(20)
-                .clamp(1, 40) as usize,
+                .unwrap_or(100)
+                .clamp(1, 200) as usize,
             memory_enabled(&cfg),
             bool_of(&cfg, "memoryAutoExtract", true),
             memory_max_items(&cfg),
@@ -879,6 +879,18 @@ where
                 true
             };
 
+            // 模型忘记标 in_progress 时，首个工具执行自动把第一个 pending 步骤置为进行中
+            if call.name != "todo_write" && call.name != "todo_read" {
+                let mut t = crate::core::todo::load();
+                if !t.items.iter().any(|i| i.status == "in_progress")
+                    && let Some(first) = t.items.iter_mut().find(|i| i.status == "pending")
+                {
+                    first.status = "in_progress".into();
+                    t.updated_at = crate::core::memory::now_secs();
+                    let _ = crate::core::todo::save(&t);
+                    let _ = app.emit("todo-updated", t);
+                }
+            }
             let (ok, output) = if approved {
                 match tools::execute_tool_with_dirs(&call.name, &call.arguments, &workspace_dirs).await {
                     Ok(o) => (true, o),
@@ -913,7 +925,31 @@ where
             messages.push(json!({ "role": "tool", "tool_call_id": call.id, "content": preview }));
         }
     }
-    (false, max_turns_exhausted_message().into())
+    // 轮次耗尽时先做一次不带工具的收尾总结，尽量交付阶段结论而非直接报错
+    messages.push(json!({
+        "role": "user",
+        "content": "已达执行轮次上限，请基于已完成的工具结果给出阶段性结论、已发现的问题与未完成事项，不要调用工具。"
+    }));
+    let mut wrap_cb = ChatCallbacks {
+        on_delta: &mut callbacks.on_delta,
+        on_reasoning: &mut callbacks.on_reasoning,
+    };
+    match llm::stream_chat_with_tools(
+        base,
+        api_key,
+        model,
+        &messages,
+        Value::Null,
+        &mut wrap_cb,
+        &mut |_| {},
+        Arc::clone(&cancel),
+        idle,
+    )
+    .await
+    {
+        Ok(t) if !t.trim().is_empty() => (true, t),
+        _ => (false, max_turns_exhausted_message().into()),
+    }
 }
 
 /// 空回复续跑条件：本次任务更新过 TODO、仍有未完成步骤、模型正文为空、重试未超上限。
