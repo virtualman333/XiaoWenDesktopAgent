@@ -5,6 +5,7 @@ import type {
   Bootstrap,
   MemoryData,
   TodoState,
+  AgentSessionState,
   AgentStatusPayload,
   AgentNotePayload,
   DeltaPayload,
@@ -37,7 +38,7 @@ export const api = {
   scheduleDelete: (id: string) => invoke<ScheduleData>('schedule_delete', { id }),
   wakeTask: (taskId: string, result?: string) =>
     invoke<string>('wake_task', { taskId, result }),
-  goalClear: () => invoke<void>('goal_clear'),
+  goalClear: (sessionId: string) => invoke<void>('goal_clear', { sessionId }),
   enhancePrompt: (text: string) => invoke<string>('enhance_prompt', { text }),
   openExternal: (url: string) => invoke<void>('open_external', { url }),
   todoList: () => invoke<TodoState>('todo_list'),
@@ -137,6 +138,10 @@ export function onAgentStatus(fn: (p: AgentStatusPayload) => void) {
 
 export function onAgentNote(fn: (p: AgentNotePayload) => void) {
   return listen<AgentNotePayload>('agent-note', (e) => fn(e.payload))
+}
+
+export function onAgentState(fn: (p: AgentSessionState) => void) {
+  return listen<AgentSessionState>('agent-state', (e) => fn(e.payload))
 }
 
 export function onScheduleFired(fn: (p: ScheduleFiredPayload) => void) {

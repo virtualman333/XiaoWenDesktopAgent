@@ -146,6 +146,46 @@ export interface AgentStatusPayload {
   text: string
 }
 
+export type AgentPhase =
+  | 'idle'
+  | 'running'
+  | 'waitingApproval'
+  | 'waitingWake'
+  | 'completed'
+  | 'blocked'
+  | 'stopped'
+
+export interface AgentFingerprint {
+  toolSig: string
+  text: string
+  todoSig: string
+}
+
+export interface AgentSessionState {
+  sessionId: string
+  revision: number
+  mode: string
+  phase: AgentPhase
+  round: number
+  completionRetries: number
+  toolTurns: number
+  goalStall: number
+  stagnationWarned: boolean
+  recentRounds: AgentFingerprint[]
+  todoWrites: number
+  todos: TodoState
+  goal: {
+    objective: string
+    phase: string
+    rounds: number
+    maxRounds: number
+    blockedReason?: string | null
+    consecutiveBlocked: number
+    updatedAt: number
+  }
+  updatedAt: number
+}
+
 export interface AgentNotePayload {
   sessionId: string
   taskId: string

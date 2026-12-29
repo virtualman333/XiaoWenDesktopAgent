@@ -16,6 +16,7 @@ import {
   onTodoUpdated,
   onAgentStatus,
   onAgentNote,
+  onAgentState,
   onScheduleFired,
   onScheduleUpdated,
   onWakeSignal,
@@ -34,6 +35,7 @@ import { sortModels } from './models'
 import { buildToolStep, finalizeStepText } from './processSteps'
 import type { Update } from '@tauri-apps/plugin-updater'
 import type {
+  AgentSessionState,
   Bootstrap,
   ChatMessageUi,
   ChatMode,
@@ -115,7 +117,14 @@ let pendingUpdate: Update | null = null
 const dark = ref(localStorage.getItem('xiaowen-theme') === 'dark')
 const mode = ref<ChatMode>(localStorage.getItem('xiaowen-mode') === 'qa' ? 'qa' : 'task')
 const fullAccess = ref(false)
-const goalActive = ref(false)
+const agentState = ref<AgentSessionState | null>(null)
+const agentRevisions = new Map<string, number>()
+const goalActive = computed(
+  () =>
+    agentState.value?.mode === 'goal' &&
+    agentState.value.goal.phase === 'active' &&
+    ['running', 'waitingApproval', 'waitingWake'].includes(agentState.value.phase),
+)
 const toolRequests = ref<ToolRequestPayload[]>([])
 const todoState = ref<TodoState | null>(null)
 const scheduleData = ref<ScheduleData>({ items: [] })
@@ -357,6 +366,12 @@ onMounted(async () => {
     }),
     onTodoUpdated((p) => {
       todoState.value = p
+    }),
+    onAgentState((p) => {
+      if ((agentRevisions.get(p.sessionId) ?? 0) > p.revision) return
+      agentRevisions.set(p.sessionId, p.revision)
+      agentState.value = p
+      todoState.value = p.todos
     }),
     onAgentNote((p) => {
       const flat = p.text.replace(/\s+/g, ' ').trim()
@@ -749,19 +764,16 @@ function handleLocalFailure(task: QueuedTask, err: string) {
 }
 
 function send(text: string) {
-  if (mode.value === 'goal') goalActive.value = true
   enqueue(text, pending.value.splice(0), false)
 }
 
 function sendInterrupt(text: string) {
-  if (mode.value === 'goal') goalActive.value = true
   enqueue(text, pending.value.splice(0), true)
 }
 
 async function clearGoal() {
   try {
-    await api.goalClear()
-    goalActive.value = false
+    await api.goalClear(activeSession.value.id)
     status.value = '已结束当前目标，可设定新目标'
   } catch (e) {
     status.value = String(e)

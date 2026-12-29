@@ -7,6 +7,7 @@ Windows only 的桌面 AI 智能体。Tauri v2 + Rust 后端 + Vue 3 / TypeScrip
 | 能力 | 说明 |
 | --- | --- |
 | 三种模式 | 任务、目标、问答；计划与分步编排内建于任务与目标能力 |
+| Agent 状态机 | 会话级 `agent-state` 快照（phase / revision / 轮次 / 停滞指纹 / TODO / 目标），纯函数状态转移，后端单点权威，前端按 revision 投影 |
 | Agent 工具循环 | 13 个内置工具，流式 tool_calls 解析、多轮回填、瞬态错误重试、上下文按预算折叠 |
 | 目标模式 | 按 DSH 0.4.0 目标语义持久跟踪 objective，逐轮 `goal_round` 续行，默认 256 轮上限 |
 | 工作空间 | 多空间隔离会话，每空间可绑定多个工作目录；新建时选择目录，留空按时间戳在用户目录创建 |
@@ -56,6 +57,7 @@ XiaoWenRust/
 │   ├── main.rs / lib.rs      # 入口与 Tauri Builder
 │   ├── commands.rs           # Tauri 命令与 Agent 多轮循环、完成判定
 │   ├── core/
+│   │   ├── agent_state.rs    # 会话状态机、纯函数转移与原子快照
 │   │   ├── tools.rs          # 工具 schema、执行与原子写
 │   │   ├── prompt.rs         # DSH 风格系统提示词与模式纪律
 │   │   ├── goal.rs           # 目标模式持久状态与轮次/阻塞阈值
@@ -86,7 +88,8 @@ XiaoWenRust/
 | `config.json` | 接口地址、API Key、模型、工作空间与会话、系统开关；API Key 在界面中打码 |
 | `memory.json` | 长期记忆、命中计数与风格约定 |
 | `todos.json` | 当前任务清单与计划 |
-| `goal.json` | 目标模式状态、轮次与阻塞计数 |
+| `goal.json` | 目标模式状态、轮次与阻塞计数（启动时收回自动续行权限） |
+| `agent-states/` | 按会话保存的 Agent 状态机快照；首读时迁入旧 `todo.json` / `goal.json` |
 | `schedule.json` | 定时任务列表、调度规则与触发记录 |
 | `logs/YYYY-MM-DD.log` | 按天滚动日志，保留 7 天 |
 

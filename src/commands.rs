@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -12,6 +12,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::oneshot;
 
+use crate::core::agent_state::{self, Effect as StateEffect, Event as StateEvent};
 use crate::core::clipboard::{PasteAttachment, read_paste_attachments};
 use crate::core::config::{
     self, ConfigStore, bool_of, resolve_key_patch, sanitize, str_of,
@@ -611,13 +612,19 @@ fn cancel_current(state: &AppState) {
 
 /// 用户主动结束当前目标：清除 active 状态，下一轮目标请求会设定新目标。
 #[tauri::command]
-pub fn goal_clear() -> Result<(), String> {
+pub fn goal_clear(app: AppHandle, session_id: String) -> Result<(), String> {
     let mut goal = crate::core::goal::load();
     if !goal.objective.is_empty() {
         goal.phase = "cancelled".into();
         goal.updated_at = crate::core::memory::now_secs();
         crate::core::goal::save(&goal)?;
     }
+    let mut state = agent_state::load(&session_id, "goal");
+    state.goal = goal;
+    state.phase = agent_state::Phase::Idle;
+    state.revision += 1;
+    agent_state::save(&state)?;
+    app.emit("agent-state", &state).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -731,7 +738,12 @@ pub async fn send_chat(
         .unwrap_or_default();
     if goal_mode {
         let mut goal = crate::core::goal::load();
-        if !goal.is_active() {
+        if goal.phase == "paused" && !goal.objective.trim().is_empty() {
+            // 用户在目标模式主动发消息视为显式恢复上次目标
+            goal.phase = "active".into();
+            goal.updated_at = crate::core::memory::now_secs();
+            let _ = crate::core::goal::save(&goal);
+        } else if !goal.is_active() {
             goal = crate::core::goal::GoalState::start(&last_user_text, max_turns);
             let _ = crate::core::goal::save(&goal);
         }
@@ -911,15 +923,23 @@ where
     F: FnMut(&str) + Send,
     G: FnMut(&str, usize) + Send,
 {
-    let mut completion_retries = 0usize;
-    let mut tool_turns = 0usize;
-    let mut goal_stall = 0usize;
-    let mut recent_rounds: Vec<RoundFingerprint> = Vec::new();
-    let mut stagnation_warned = false;
-    // 本任务内模型成功写入清单的次数：<=1 视为「只建清单、不维护」，由宿主自动推进
-    let mut todo_writes = 0usize;
+    let mut agent = agent_state::load(sid, if goal_mode { "goal" } else { "task" });
+    let start_todos = agent.todos.clone();
+    let start_goal = agent.goal.clone();
+    (agent, _) = agent_state::transition(
+        agent,
+        StateEvent::Start {
+            todos: start_todos,
+            goal: start_goal,
+        },
+    );
+    let _ = agent_state::save(&agent);
+    let _ = app.emit("agent-state", &agent);
     for turn in 0..max_turns {
         if cancel.load(Ordering::Relaxed) {
+            (agent, _) = agent_state::transition(agent, StateEvent::Stop);
+            let _ = agent_state::save(&agent);
+            let _ = app.emit("agent-state", &agent);
             return (false, "已停止".into());
         }
         let folded = compact_messages(&mut messages, CONTEXT_BUDGET_CHARS, CONTEXT_KEEP_RECENT_TOOLS);
@@ -931,6 +951,7 @@ where
         let mut goal_tools = tools::tools_schema();
         if goal_mode {
             let mut g = crate::core::goal::load();
+            agent.goal = g.clone();
             match g.phase.as_str() {
                 "complete" | "blocked" => {
                     goal_terminal = true;
@@ -1013,121 +1034,115 @@ where
             calls.len()
         ));
         if calls.is_empty() {
-            // 目标模式：目标仍 active 时绝不提前交付；由下一轮 <goal_round> 续行，直到 complete/blocked 或轮次上限
-            if goal_mode && !goal_terminal && crate::core::goal::load().is_active() {
-                emit_agent_note(app, sid, tid, &text);
-                if text.trim().is_empty() {
-                    goal_stall += 1;
-                    if goal_stall >= 6 {
-                        let g = crate::core::goal::load();
-                        let body = format!(
-                            "[目标未达成：连续 {} 轮没有工具调用或可验证进展，已停止自动续行；目标「{}」保留为 active，可补充指令后继续。]",
-                            goal_stall, g.objective
-                        );
-                        (callbacks.on_delta)(&body);
-                        return (true, body);
+            let todo = crate::core::todo::load();
+            let goal = crate::core::goal::load();
+            let (next_agent, effects) = agent_state::transition(
+                agent.clone(),
+                StateEvent::FinalReply {
+                    text: text.clone(),
+                    has_worked: agent.tool_turns > 0 || agent.todo_writes > 0,
+                    todos: todo.clone(),
+                    goal: goal.clone(),
+                    max_retries: TASK_COMPLETION_RETRY_MAX,
+                    goal_mode,
+                    goal_terminal,
+                },
+            );
+            agent = next_agent;
+            let mut continued = false;
+            for effect in effects {
+                match effect {
+                    StateEffect::Continue {
+                        next_text,
+                        remaining,
+                        advance_todo,
+                        goal_round,
+                    } => {
+                        emit_agent_note(app, sid, tid, &text);
+                        if goal_round {
+                            if agent.goal_stall == 3 {
+                                let _ = app.emit(
+                                    "agent-status",
+                                    AgentStatusPayload {
+                                        session_id: sid.to_string(),
+                                        task_id: tid.to_string(),
+                                        text: "目标仍在进行：请调用工具做具体进展，或仅在证据充分时调用 goal_update complete".into(),
+                                    },
+                                );
+                            }
+                        } else {
+                            if advance_todo {
+                                advance_todos(app);
+                            } else {
+                                start_first_pending_todo(app);
+                            }
+                            let refreshed = crate::core::todo::load();
+                            let _ = app.emit(
+                                "agent-status",
+                                AgentStatusPayload {
+                                    session_id: sid.to_string(),
+                                    task_id: tid.to_string(),
+                                    text: match next_incomplete_step(&refreshed) {
+                                        Some((item, _)) => format!("清单未完成，自动推进：{}", item.text),
+                                        None => "清单已全部完成，等待最终答复".into(),
+                                    },
+                                },
+                            );
+                            let followup = format!(
+                                "任务尚未完成，清单还有 {remaining} 个未完成步骤；请直接调用工具继续执行下一步「{next_text}」，把刚列出的未完成事项逐项做完，用 todo_write 更新状态后再给出最终答复。禁止再次只输出「未完成事项」清单就结束。{}",
+                                todo_snapshot_text(&refreshed).unwrap_or_default()
+                            );
+                            messages.push(json!({
+                                "role": "assistant",
+                                "content": if text.is_empty() { Value::Null } else { json!(text) }
+                            }));
+                            messages.push(json!({ "role": "user", "content": followup }));
+                        }
+                        continued = true;
                     }
-                    if goal_stall == 3 {
+                    StateEffect::StagnationWarning => {
                         let _ = app.emit(
                             "agent-status",
                             AgentStatusPayload {
                                 session_id: sid.to_string(),
                                 task_id: tid.to_string(),
-                                text: "目标仍在进行：请调用工具做具体进展，或仅在证据充分时调用 goal_update complete".into(),
+                                text: "检测到重复空转，要求换路径或收尾".into(),
                             },
                         );
+                        messages.push(json!({
+                            "role": "assistant",
+                            "content": if text.is_empty() { Value::Null } else { json!(text) }
+                        }));
+                        messages.push(json!({
+                            "role": "user",
+                            "content": agent_state::stagnation_prompt()
+                        }));
+                        continued = true;
                     }
-                } else {
-                    goal_stall = 0;
+                    StateEffect::CircuitBreak { reason } => {
+                        let g = crate::core::goal::load();
+                        let reason = if goal_mode && !g.objective.is_empty() {
+                            format!("{}；目标「{}」保留为 active，可补充信息或调整目标后继续", reason, g.objective)
+                        } else {
+                            reason
+                        };
+                        let body = if text.trim().is_empty() {
+                            format!("[{reason}]")
+                        } else {
+                            format!("{}\n\n[{reason}]", text.trim_end())
+                        };
+                        (callbacks.on_delta)(&body);
+                        let _ = agent_state::save(&agent);
+                        let _ = app.emit("agent-state", &agent);
+                        return (true, body);
+                    }
+                    StateEffect::Finish | StateEffect::WaitWake | StateEffect::Stop => {}
                 }
-                continue;
             }
-            // 完成判定以清单为准：存在未完成步骤时不得交付为「完成」，宿主自动推进下一步并续跑
-            let todo = crate::core::todo::load();
-            let unfinished = next_incomplete_step(&todo);
-            if let Some((next, remaining)) = unfinished {
-                if let Some(decision) = decide_unfinished_continuation(
-                    &text,
-                    &todo,
-                    todo_writes > 0 || tool_turns > 0,
-                    completion_retries,
-                    COMPLETION_RETRY_MAX,
-                ) {
-                    // 防止反复列举同一份「未完成事项」：连续重复且清单无变化时先要求换路径，再自动停止
-                    let fp = RoundFingerprint {
-                        tool_sig: String::new(),
-                        text: text.clone(),
-                        todo_sig: todo_snapshot_text(&todo).unwrap_or_default(),
-                    };
-                    if is_stagnant(&recent_rounds, &fp) {
-                        if stagnation_warned {
-                            let notice = format!(
-                                "\n\n[任务尚未收尾：连续 {} 轮重复列举未完成事项且清单无变化，已停止自动续跑；请补充信息或调整清单后继续。]",
-                                recent_rounds.len() + 1
-                            );
-                            let body = format!("{}{}", text.trim_end(), notice);
-                            (callbacks.on_delta)(&body);
-                            return (true, body);
-                        }
-                        stagnation_warned = true;
-                        messages.push(json!({ "role": "assistant", "content": json!(text) }));
-                        messages.push(json!({ "role": "user", "content": stagnation_prompt() }));
-                        continue;
-                    }
-                    stagnation_warned = false;
-                    recent_rounds.push(fp);
-                    if recent_rounds.len() > 8 {
-                        recent_rounds.remove(0);
-                    }
-
-                    completion_retries += 1;
-                    emit_agent_note(app, sid, tid, &text);
-                    if decision.advance {
-                        advance_todos(app);
-                    } else {
-                        start_first_pending_todo(app);
-                    }
-                    let refreshed = crate::core::todo::load();
-                    let status_text = match next_incomplete_step(&refreshed) {
-                        Some((item, _)) => format!("清单未完成，自动推进：{}", item.text),
-                        None => "清单已全部完成，等待最终答复".into(),
-                    };
-                    let _ = app.emit(
-                        "agent-status",
-                        AgentStatusPayload {
-                            session_id: sid.to_string(),
-                            task_id: tid.to_string(),
-                            text: status_text,
-                        },
-                    );
-                    let followup = match next_incomplete_step(&refreshed) {
-                        Some((item, count)) => format!(
-                            "任务尚未完成，清单还有 {count} 个未完成步骤；请直接调用工具继续执行下一步「{}」，把刚列出的未完成事项逐项做完，用 todo_write 更新状态后再给出最终答复。禁止再次只输出「未完成事项」清单就结束。{}",
-                            item.text,
-                            todo_snapshot_text(&refreshed).unwrap_or_default()
-                        ),
-                        None => "清单已全部完成，请基于已执行的工具结果给出最终答复。".into(),
-                    };
-                    // 保留模型刚列出的未完成事项，供下一轮对照执行，避免重复列举
-                    messages.push(json!({
-                        "role": "assistant",
-                        "content": if text.is_empty() { Value::Null } else { json!(text) }
-                    }));
-                    messages.push(json!({ "role": "user", "content": followup }));
-                    continue;
-                }
-                // 续跑次数用尽或任务未实际开始：如实交付阶段结论，不把未完成项伪装成完成
-                let notice = format!(
-                    "\n\n[任务尚未收尾：清单仍有 {remaining} 项未完成，下一步为「{}」；请继续追问以推进。]",
-                    next.text
-                );
-                let body = if text.trim().is_empty() {
-                    format!("模型返回了空响应{notice}")
-                } else {
-                    format!("{}{}", text.trim_end(), notice)
-                };
-                (callbacks.on_delta)(&body);
-                return (true, body);
+            if continued {
+                let _ = agent_state::save(&agent);
+                let _ = app.emit("agent-state", &agent);
+                continue;
             }
             if text.trim().is_empty() {
                 return (false, "模型返回了空响应，请重试或切换模型".into());
@@ -1135,9 +1150,10 @@ where
             // 只有最终答复轮才进入助手正文；工具轮与续跑轮正文只进过程面板
             (callbacks.on_delta)(&text);
             complete_todos(app);
+            let _ = agent_state::save(&agent);
+            let _ = app.emit("agent-state", &agent);
             return (true, text);
         }
-        let mut turn_tool_ok = false;
         let tool_sig = call_signature(&calls);
         emit_agent_note(app, sid, tid, &text);
 
@@ -1215,6 +1231,9 @@ where
             let (ok, output) = if !approved {
                 (false, "用户拒绝执行该工具".into())
             } else if call.name == "wait_for_wake" {
+                (agent, _) = agent_state::transition(agent, StateEvent::WaitingWake);
+                let _ = agent_state::save(&agent);
+                let _ = app.emit("agent-state", &agent);
                 await_wake(app, sid, tid, &call.arguments, &wake_waiters, &cancel).await
             } else {
                 match tools::execute_tool_with_dirs(&call.name, &call.arguments, &workspace_dirs).await {
@@ -1223,10 +1242,7 @@ where
                 }
             };
             if ok && is_todo_tool && call.name == "todo_write" {
-                todo_writes += 1;
-            }
-            if ok && !is_todo_tool {
-                turn_tool_ok = true;
+                agent.todo_writes += 1;
             }
             let preview: String = output.chars().take(1200).collect();
             let _ = app.emit(
@@ -1253,54 +1269,59 @@ where
             );
             messages.push(json!({ "role": "tool", "tool_call_id": call.id, "content": preview }));
         }
-        // 模型只建清单不维护时，按「一轮工具 = 推进一步」由宿主推进（完成当前步、开启下一步）
-        if turn_tool_ok {
-            tool_turns += 1;
-            goal_stall = 0;
-            if goal_mode {
-                let mut g = crate::core::goal::load();
-                g.note_progress();
-                let _ = crate::core::goal::save(&g);
-            }
+        if goal_mode {
+            let mut g = crate::core::goal::load();
+            g.note_progress();
+            let _ = crate::core::goal::save(&g);
         }
         // 工具回执只提供清单快照，绝不代替模型把步骤标为 completed：
         // 完成度由模型显式维护，宿主只在最终答复处做「未完成自动推进下一步」判定
         attach_todo_snapshot(&mut messages, &crate::core::todo::load());
-        let fp = RoundFingerprint {
+        let fp = agent_state::Fingerprint {
             tool_sig,
             text: text.clone(),
             todo_sig: todo_snapshot_text(&crate::core::todo::load()).unwrap_or_default(),
         };
-        if goal_mode {
-            if is_stagnant(&recent_rounds, &fp) {
-                if stagnation_warned {
-                    let g = crate::core::goal::load();
-                    let body = format!(
-                        "[目标未达成：连续 {} 轮重复相同检查或叙述、清单无变化，自动熔断以避免死循环与无谓消耗；目标「{}」仍为 active，请补充信息或调整目标后继续。]",
-                        recent_rounds.len() + 1,
-                        g.objective
+        let (next_agent, effects) = agent_state::transition(
+            agent.clone(),
+            StateEvent::ToolRound {
+                todos: crate::core::todo::load(),
+                goal: crate::core::goal::load(),
+                fp,
+            },
+        );
+        agent = next_agent;
+        for effect in effects {
+            match effect {
+                StateEffect::StagnationWarning => {
+                    let _ = app.emit(
+                        "agent-status",
+                        AgentStatusPayload {
+                            session_id: sid.to_string(),
+                            task_id: tid.to_string(),
+                            text: "检测到重复空转，要求换路径或收尾".into(),
+                        },
                     );
+                    messages.push(json!({ "role": "user", "content": agent_state::stagnation_prompt() }));
+                }
+                StateEffect::CircuitBreak { reason } => {
+                    let g = crate::core::goal::load();
+                    let reason = if goal_mode && !g.objective.is_empty() {
+                        format!("{}；目标「{}」仍为 active，请补充信息或调整目标后继续", reason, g.objective)
+                    } else {
+                        reason
+                    };
+                    let body = format!("[{reason}]");
                     (callbacks.on_delta)(&body);
+                    let _ = agent_state::save(&agent);
+                    let _ = app.emit("agent-state", &agent);
                     return (true, body);
                 }
-                stagnation_warned = true;
-                let _ = app.emit(
-                    "agent-status",
-                    AgentStatusPayload {
-                        session_id: sid.to_string(),
-                        task_id: tid.to_string(),
-                        text: "检测到重复空转，要求换路径或收尾".into(),
-                    },
-                );
-                messages.push(json!({ "role": "user", "content": stagnation_prompt() }));
-                continue;
+                _ => {}
             }
-            stagnation_warned = false;
         }
-        recent_rounds.push(fp);
-        if recent_rounds.len() > 8 {
-            recent_rounds.remove(0);
-        }
+        let _ = agent_state::save(&agent);
+        let _ = app.emit("agent-state", &agent);
     }
     // 轮次耗尽时先做一次不带工具的收尾总结，尽量交付阶段结论而非直接报错
     let goal_exhausted = goal_mode && crate::core::goal::load().is_active();
@@ -1350,17 +1371,6 @@ where
     }
 }
 
-/// 无进展滑动窗口：连续 N 轮工具签名或正文高度重复且清单不变，判定为原地打转。
-const STAGNATION_WINDOW: usize = 4;
-const STAGNATION_SIMILARITY: f64 = 0.72;
-
-#[derive(Debug, Clone)]
-struct RoundFingerprint {
-    tool_sig: String,
-    text: String,
-    todo_sig: String,
-}
-
 /// 本轮工具调用签名：按名称与参数前 160 字排序拼接。
 fn call_signature(calls: &[crate::core::tools::ToolCall]) -> String {
     let mut parts: Vec<String> = calls
@@ -1373,39 +1383,6 @@ fn call_signature(calls: &[crate::core::tools::ToolCall]) -> String {
         .collect();
     parts.sort();
     parts.join("|")
-}
-
-fn bigrams(s: &str) -> HashSet<String> {
-    let chars: Vec<char> = s.chars().filter(|c| !c.is_whitespace()).collect();
-    chars.windows(2).map(|w| format!("{}{}", w[0], w[1])).collect()
-}
-
-fn text_similarity(a: &str, b: &str) -> f64 {
-    let x = bigrams(a);
-    let y = bigrams(b);
-    if x.is_empty() || y.is_empty() {
-        return 0.0;
-    }
-    x.intersection(&y).count() as f64 / x.union(&y).count() as f64
-}
-
-fn is_stagnant(recent: &[RoundFingerprint], cur: &RoundFingerprint) -> bool {
-    if recent.len() < STAGNATION_WINDOW {
-        return false;
-    }
-    let last = &recent[recent.len() - STAGNATION_WINDOW..];
-    if last.iter().any(|h| h.todo_sig != cur.todo_sig) {
-        return false;
-    }
-    let tool_repeat = !cur.tool_sig.is_empty() && last.iter().all(|h| h.tool_sig == cur.tool_sig);
-    let text_repeat = last
-        .iter()
-        .all(|h| text_similarity(&h.text, &cur.text) >= STAGNATION_SIMILARITY);
-    tool_repeat || text_repeat
-}
-
-fn stagnation_prompt() -> &'static str {
-    "<goal_stagnation>\n检测到连续多轮重复相同检查或叙述，且任务清单无变化，属于原地打转。禁止再次执行同样的命令或复述同样的计划；请换一条实质不同的路径、更新任务清单，或在证据充分时调用 goal_update(complete/blocked) 结束。\n</goal_stagnation>"
 }
 
 /// 工具轮伴随文本进入过程面板的规范化文本。
@@ -1548,13 +1525,8 @@ fn compact_messages(messages: &mut [Value], budget: usize, keep_recent: usize) -
     folded
 }
 
-/// 最终答复续跑上限：清单仍有未完成步骤时，宿主最多自动推进这么多次。
-const COMPLETION_RETRY_MAX: usize = 16;
-
-struct ContinuationDecision {
-    /// 模型给出了非空答复（视为当前步已结束），宿主推进到下一步
-    advance: bool,
-}
+/// 任务模式清单未完成时的续跑上限。
+const TASK_COMPLETION_RETRY_MAX: usize = 16;
 
 /// 找出第一个未完成步骤与未完成总数：优先进行中步骤，其次第一个待办。
 fn next_incomplete_step(
@@ -1572,23 +1544,6 @@ fn next_incomplete_step(
         .or_else(|| unfinished.first())
         .copied();
     next.map(|item| (item, count))
-}
-
-/// 任务完成判定：清单还有未完成步骤且本轮确实推进过工作时，要求模型继续执行下一步。
-fn decide_unfinished_continuation(
-    text: &str,
-    todo: &crate::core::todo::TodoState,
-    has_worked: bool,
-    retries: usize,
-    max_retries: usize,
-) -> Option<ContinuationDecision> {
-    next_incomplete_step(todo)?;
-    if !has_worked || retries >= max_retries {
-        return None;
-    }
-    Some(ContinuationDecision {
-        advance: !text.trim().is_empty(),
-    })
 }
 
 /// 清单里没有进行中步骤时，把第一个 pending 置为 in_progress。
@@ -1667,7 +1622,7 @@ fn attach_todo_snapshot(messages: &mut [Value], todo: &crate::core::todo::TodoSt
 }
 
 /// 清单快照文本：带状态的编号列表 + 维护提醒。
-fn todo_snapshot_text(todo: &crate::core::todo::TodoState) -> Option<String> {
+pub(crate) fn todo_snapshot_text(todo: &crate::core::todo::TodoState) -> Option<String> {
     if todo.items.is_empty() {
         return None;
     }
@@ -1866,33 +1821,6 @@ mod tests {
     }
 
     #[test]
-    fn unfinished_continuation_advances_only_after_nonempty_final_reply() {
-        use crate::core::todo::{TodoItem, TodoState};
-        let todo = TodoState {
-            items: vec![
-                TodoItem { id: "t1".into(), text: "进行中".into(), status: "in_progress".into() },
-                TodoItem { id: "t2".into(), text: "下一步".into(), status: "pending".into() },
-            ],
-            ..Default::default()
-        };
-        // 空回复：保持当前步进行中，直接续跑
-        let empty = decide_unfinished_continuation("", &todo, true, 0, COMPLETION_RETRY_MAX).unwrap();
-        assert!(!empty.advance);
-        // 非空最终答复：宿主推进到下一步
-        let final_reply = decide_unfinished_continuation("已完成", &todo, true, 0, COMPLETION_RETRY_MAX).unwrap();
-        assert!(final_reply.advance);
-        // 未实际执行过工具，或续跑已达上限：不再续跑
-        assert!(decide_unfinished_continuation("", &todo, false, 0, COMPLETION_RETRY_MAX).is_none());
-        assert!(decide_unfinished_continuation("已完成", &todo, true, COMPLETION_RETRY_MAX, COMPLETION_RETRY_MAX).is_none());
-        // 清单全部完成时允许交付
-        let done = TodoState {
-            items: vec![TodoItem { id: "t1".into(), text: "完成".into(), status: "completed".into() }],
-            ..Default::default()
-        };
-        assert!(decide_unfinished_continuation("已完成", &done, true, 0, COMPLETION_RETRY_MAX).is_none());
-    }
-
-    #[test]
     fn todo_state_advances_step_by_step_until_all_completed() {
         use crate::core::todo::{TodoItem, TodoState};
         let mut state = TodoState {
@@ -1923,43 +1851,6 @@ mod tests {
         assert_eq!(note_text("  继续推进  "), Some("继续推进".into()));
         let long = "继".repeat(1000);
         assert_eq!(note_text(&long).unwrap().chars().count(), 600);
-    }
-
-    #[test]
-    fn stagnation_detects_repeated_tools_and_narration_but_not_progress() {
-        use crate::core::tools::ToolCall;
-        let call = ToolCall {
-            id: "c1".into(),
-            name: "exec_command".into(),
-            arguments: json!({"command": "gh run view 52523643513"}),
-        };
-        let sig = call_signature(&[call]);
-        let fp = |s: &str, t: &str| RoundFingerprint {
-            tool_sig: s.to_string(),
-            text: t.to_string(),
-            todo_sig: "1:[in_progress]A|2:[pending]B".into(),
-        };
-        let mut recent: Vec<RoundFingerprint> = Vec::new();
-        for _ in 0..3 {
-            recent.push(fp(&sig, "继续跟进 CI 发布流程状态"));
-        }
-        assert!(!is_stagnant(&recent, &fp(&sig, "继续跟进 CI 发布流程状态"))); // 窗口不足 4
-        recent.push(fp(&sig, "继续跟进 CI 发布流程状态"));
-        assert!(is_stagnant(&recent, &fp(&sig, "继续跟进 CI 发布流程状态")));
-        assert!(!is_stagnant(&recent, &fp("read_file:{\"path\":\"README.md\"}", "读取新文件")));
-
-        // 清单有变化时视为有进展
-        let mut changed = fp(&sig, "继续跟进 CI 发布流程状态");
-        changed.todo_sig = "1:[completed]A|2:[in_progress]B".into();
-        assert!(!is_stagnant(&recent, &changed));
-
-        // 纯文字高度重复也判为原地打转
-        let mut text_only = recent.clone();
-        for h in &mut text_only {
-            h.tool_sig.clear();
-        }
-        assert!(is_stagnant(&text_only, &fp("", "继续跟进 CI 发布流程状态")));
-        assert!(!is_stagnant(&text_only, &fp("", "读取 README.md 并修改托盘实现")));
     }
 
     #[test]

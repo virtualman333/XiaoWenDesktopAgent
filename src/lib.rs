@@ -71,6 +71,7 @@ pub fn run() -> Result<(), String> {
             if let Err(e) = platform::tray::SystemBridge::spawn(cfg, handle.clone(), hotkey_slot) {
                 crate::core::logger::error(e);
             }
+            crate::core::goal::disarm_on_startup();
             platform::scheduler::spawn(handle);
             Ok(())
         })

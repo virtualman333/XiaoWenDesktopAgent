@@ -122,6 +122,16 @@ pub fn load() -> GoalState {
         .unwrap_or_default()
 }
 
+/// 应用启动时收回自动续行权限：active 目标转为 paused，等待用户显式继续。
+pub fn disarm_on_startup() {
+    let mut state = load();
+    if state.phase == "active" {
+        state.phase = "paused".into();
+        state.updated_at = now_secs();
+        let _ = save(&state);
+    }
+}
+
 pub fn save(state: &GoalState) -> Result<(), String> {
     let dir = crate::core::config::app_data_dir();
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
