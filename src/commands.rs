@@ -1053,6 +1053,33 @@ where
                     completion_retries,
                     COMPLETION_RETRY_MAX,
                 ) {
+                    // 防止反复列举同一份「未完成事项」：连续重复且清单无变化时先要求换路径，再自动停止
+                    let fp = RoundFingerprint {
+                        tool_sig: String::new(),
+                        text: text.clone(),
+                        todo_sig: todo_snapshot_text(&todo).unwrap_or_default(),
+                    };
+                    if is_stagnant(&recent_rounds, &fp) {
+                        if stagnation_warned {
+                            let notice = format!(
+                                "\n\n[任务尚未收尾：连续 {} 轮重复列举未完成事项且清单无变化，已停止自动续跑；请补充信息或调整清单后继续。]",
+                                recent_rounds.len() + 1
+                            );
+                            let body = format!("{}{}", text.trim_end(), notice);
+                            (callbacks.on_delta)(&body);
+                            return (true, body);
+                        }
+                        stagnation_warned = true;
+                        messages.push(json!({ "role": "assistant", "content": json!(text) }));
+                        messages.push(json!({ "role": "user", "content": stagnation_prompt() }));
+                        continue;
+                    }
+                    stagnation_warned = false;
+                    recent_rounds.push(fp);
+                    if recent_rounds.len() > 8 {
+                        recent_rounds.remove(0);
+                    }
+
                     completion_retries += 1;
                     emit_agent_note(app, sid, tid, &text);
                     if decision.advance {
@@ -1075,13 +1102,17 @@ where
                     );
                     let followup = match next_incomplete_step(&refreshed) {
                         Some((item, count)) => format!(
-                            "任务尚未完成，清单还有 {count} 个未完成步骤；请继续执行下一步：{}。调用工具实际执行，完成后用 todo_write 标为 completed，全部完成后再给出最终答复。{}",
+                            "任务尚未完成，清单还有 {count} 个未完成步骤；请直接调用工具继续执行下一步「{}」，把刚列出的未完成事项逐项做完，用 todo_write 更新状态后再给出最终答复。禁止再次只输出「未完成事项」清单就结束。{}",
                             item.text,
                             todo_snapshot_text(&refreshed).unwrap_or_default()
                         ),
                         None => "清单已全部完成，请基于已执行的工具结果给出最终答复。".into(),
                     };
-                    messages.push(json!({ "role": "assistant", "content": Value::Null }));
+                    // 保留模型刚列出的未完成事项，供下一轮对照执行，避免重复列举
+                    messages.push(json!({
+                        "role": "assistant",
+                        "content": if text.is_empty() { Value::Null } else { json!(text) }
+                    }));
                     messages.push(json!({ "role": "user", "content": followup }));
                     continue;
                 }
@@ -1147,7 +1178,10 @@ where
                 AgentStatusPayload {
                     session_id: sid.to_string(),
                     task_id: tid.to_string(),
-                    text: format!("正在执行 {}：{}", call.name, summary),
+                    text: {
+                        let brief: String = summary.chars().take(80).collect();
+                        format!("正在执行 {}：{}{}", call.name, brief, if summary.chars().count() > 80 { "…" } else { "" })
+                    },
                 },
             );
             let approved = if need_confirm {
@@ -1232,12 +1266,12 @@ where
         // 工具回执只提供清单快照，绝不代替模型把步骤标为 completed：
         // 完成度由模型显式维护，宿主只在最终答复处做「未完成自动推进下一步」判定
         attach_todo_snapshot(&mut messages, &crate::core::todo::load());
+        let fp = RoundFingerprint {
+            tool_sig,
+            text: text.clone(),
+            todo_sig: todo_snapshot_text(&crate::core::todo::load()).unwrap_or_default(),
+        };
         if goal_mode {
-            let fp = RoundFingerprint {
-                tool_sig,
-                text: text.clone(),
-                todo_sig: todo_snapshot_text(&crate::core::todo::load()).unwrap_or_default(),
-            };
             if is_stagnant(&recent_rounds, &fp) {
                 if stagnation_warned {
                     let g = crate::core::goal::load();
@@ -1262,10 +1296,10 @@ where
                 continue;
             }
             stagnation_warned = false;
-            recent_rounds.push(fp);
-            if recent_rounds.len() > 8 {
-                recent_rounds.remove(0);
-            }
+        }
+        recent_rounds.push(fp);
+        if recent_rounds.len() > 8 {
+            recent_rounds.remove(0);
         }
     }
     // 轮次耗尽时先做一次不带工具的收尾总结，尽量交付阶段结论而非直接报错
@@ -1515,7 +1549,7 @@ fn compact_messages(messages: &mut [Value], budget: usize, keep_recent: usize) -
 }
 
 /// 最终答复续跑上限：清单仍有未完成步骤时，宿主最多自动推进这么多次。
-const COMPLETION_RETRY_MAX: usize = 3;
+const COMPLETION_RETRY_MAX: usize = 16;
 
 struct ContinuationDecision {
     /// 模型给出了非空答复（视为当前步已结束），宿主推进到下一步

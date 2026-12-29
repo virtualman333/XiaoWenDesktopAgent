@@ -308,8 +308,10 @@ watch(
       </div>
     </div>
 
-    <div class="mt-2 flex items-center px-1 text-[11px]" style="color: var(--muted)">
-      {{ status }}
-    </div>
+    <div
+      class="mt-2 truncate whitespace-nowrap px-1 text-[11px]"
+      style="color: var(--muted)"
+      :title="status"
+    >{{ status }}</div>
   </div>
 </template>
