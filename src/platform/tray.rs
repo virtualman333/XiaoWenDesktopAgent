@@ -59,8 +59,11 @@ impl SystemBridge {
                     return;
                 }
             };
-            // 不绑定 with_menu，由右键事件显式 show_menu，避免 Shell 自带菜单与动态菜单冲突
+            // 必须绑定 with_menu（Windows 的 show_menu 依赖 hpopupmenu）；
+            // 关闭 Shell 自动弹菜单，改由右击事件显式 show_menu，避免双弹
             let tray = match TrayIconBuilder::new()
+                .with_menu(Box::new(menu))
+                .with_menu_on_right_click(false)
                 .with_icon(icon)
                 .with_tooltip("小问助手")
                 .build()

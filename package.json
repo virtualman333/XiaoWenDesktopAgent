@@ -1,7 +1,7 @@
 {
   "name": "xiaowen-rust",
   "private": true,
-  "version": "2.9.2",
+  "version": "2.9.3",
   "scripts": {
     "dev": "tauri dev",
     "build": "tauri build"
