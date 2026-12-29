@@ -41,6 +41,24 @@ pub fn run() -> Result<(), String> {
             crate::platform::system::apply_power_state(
                 crate::core::config::bool_of(&cfg, "preventSleep", true),
             );
+            // 在原生 setup 阶段按配置显示宠物窗口，避免前端 WebviewWindow.getByLabel 的启动竞态
+            let pet_enabled = crate::core::config::bool_of(&cfg, "petEnabled", true);
+            if pet_enabled {
+                if let Some(pet) = app.get_webview_window("pet") {
+                    let size = cfg
+                        .get("petSize")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(120.0)
+                        .clamp(72.0, 220.0);
+                    let _ = pet.set_size(tauri::LogicalSize::new(size, size));
+                    let _ = pet.set_always_on_top(crate::core::config::bool_of(&cfg, "petTop", true));
+                    if let Err(e) = pet.show() {
+                        crate::core::logger::error(format!("显示桌面宠物失败：{e}"));
+                    }
+                } else {
+                    crate::core::logger::error("未找到桌面宠物窗口");
+                }
+            }
             if let Err(e) = platform::tray::SystemBridge::spawn(cfg, handle, hotkey_slot) {
                 crate::core::logger::error(e);
             }

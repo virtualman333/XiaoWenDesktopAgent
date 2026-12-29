@@ -134,6 +134,9 @@ async function init() {
     petWalk: typeof c.petWalk === 'boolean' ? c.petWalk : false,
   }
   applyConfig()
+  if (c.petEnabled !== false) {
+    await getCurrentWindow().show().catch(() => {})
+  }
 }
 
 void init()

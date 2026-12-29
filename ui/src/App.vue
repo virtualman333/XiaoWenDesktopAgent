@@ -413,9 +413,14 @@ async function selectModel(m: string) {
 
 // ---- 桌面宠物 ----
 async function syncPetWindow() {
-  const pet = await WebviewWindow.getByLabel('pet')
-  if (!pet) return
   const enabled = config.value.petEnabled !== false
+  // 宠物窗口可能稍晚注册，重试几次兜底
+  let pet = await WebviewWindow.getByLabel('pet')
+  for (let i = 0; !pet && i < 5; i++) {
+    await new Promise((r) => setTimeout(r, 300))
+    pet = await WebviewWindow.getByLabel('pet')
+  }
+  if (!pet) return
   if (enabled) await pet.show()
   else await pet.hide()
 }
