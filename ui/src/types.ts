@@ -21,12 +21,22 @@ export interface UiChatMessage {
   text: string
 }
 
+export interface ProcessStep {
+  kind: 'thinking' | 'status' | 'tool' | 'done'
+  text: string
+  detail?: string
+  ok?: boolean
+  ts: number
+}
+
 export interface ChatMessageUi {
   id: string
   role: 'user' | 'assistant'
   text: string
   attachments: PasteAttachment[]
   reasoningChars?: number
+  reasoningText?: string
+  process?: ProcessStep[]
   elapsedMs?: number
   error?: boolean
   interrupted?: boolean
@@ -66,6 +76,7 @@ export interface DeltaPayload {
 export interface ReasoningPayload {
   sessionId: string
   taskId: string
+  delta: string
   chars: number
 }
 

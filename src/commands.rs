@@ -107,6 +107,7 @@ pub struct DeltaPayload {
 pub struct ReasoningPayload {
     pub session_id: String,
     pub task_id: String,
+    pub delta: String,
     pub chars: usize,
 }
 
@@ -337,7 +338,7 @@ pub async fn enhance_prompt(
     ];
     let mut callbacks = ChatCallbacks {
         on_delta: |d: &str| { let _ = d; },
-        on_reasoning: |n: usize| { let _ = n; },
+        on_reasoning: |_: &str, _: usize| {},
     };
     let enhanced = llm::stream_chat(
         &base,
@@ -662,12 +663,13 @@ pub async fn send_chat(
                     },
                 );
             },
-            on_reasoning: move |chars: usize| {
+            on_reasoning: move |delta: &str, chars: usize| {
                 let _ = reason_app.emit(
                     "chat-reasoning",
                     ReasoningPayload {
                         session_id: sid_reason.clone(),
                         task_id: tid_reason.clone(),
+                        delta: delta.to_string(),
                         chars,
                     },
                 );
@@ -757,7 +759,7 @@ async fn run_agent_loop<F, G>(
 ) -> (bool, String)
 where
     F: FnMut(&str) + Send,
-    G: FnMut(usize) + Send,
+    G: FnMut(&str, usize) + Send,
 {
     let mut completion_retries = 0usize;
     let mut tool_turns = 0usize;
@@ -1288,7 +1290,7 @@ async fn extract_memory(
     ];
     let mut cb = ChatCallbacks {
         on_delta: |d: &str| { let _ = d; },
-        on_reasoning: |n: usize| { let _ = n; },
+        on_reasoning: |_: &str, _: usize| {},
     };
     let Ok(out) = llm::stream_chat(
         base,

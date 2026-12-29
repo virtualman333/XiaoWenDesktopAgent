@@ -304,7 +304,7 @@ pub async fn stream_chat<F, G>(
 ) -> Result<String, String>
 where
     F: FnMut(&str) + Send,
-    G: FnMut(usize) + Send,
+    G: FnMut(&str, usize) + Send,
 {
     let raw: Vec<Value> = messages.iter().map(|m| m.to_json()).collect();
     stream_chat_raw(
@@ -336,7 +336,7 @@ pub async fn stream_chat_with_tools<F, G, H>(
 ) -> Result<String, String>
 where
     F: FnMut(&str) + Send,
-    G: FnMut(usize) + Send,
+    G: FnMut(&str, usize) + Send,
     H: FnMut(Vec<ToolCallDelta>) + Send,
 {
     stream_chat_raw(
@@ -367,7 +367,7 @@ async fn stream_chat_raw<F, G, H>(
 ) -> Result<String, String>
 where
     F: FnMut(&str) + Send,
-    G: FnMut(usize) + Send,
+    G: FnMut(&str, usize) + Send,
     H: FnMut(Vec<ToolCallDelta>) + Send,
 {
     let root = normalize_base_url(base_url);
@@ -439,7 +439,7 @@ where
         let (delta, reasoning, tc) = parse_sse_payload_full(payload);
         if !reasoning.is_empty() {
             reasoning_chars += reasoning.chars().count();
-            (callbacks.on_reasoning)(reasoning_chars);
+            (callbacks.on_reasoning)(&reasoning, reasoning_chars);
         }
         if !delta.is_empty() {
             full.push_str(&delta);

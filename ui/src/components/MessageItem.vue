@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import MarkdownIt from 'markdown-it'
 import { Film, Loader2, Play, ThumbsDown, ThumbsUp } from '@lucide/vue'
 import type { ChatMessageUi } from '../types'
+import ProcessPanel from './ProcessPanel.vue'
 
 const props = defineProps<{
   message: ChatMessageUi
@@ -70,6 +71,11 @@ function onMdClick(e: MouseEvent) {
       </span>
     </div>
 
+    <ProcessPanel
+      v-if="message.process?.length || message.reasoningText"
+      :message="message"
+      :streaming="streaming"
+    />
     <div
       v-if="!message.text && streaming"
       class="text-[13px]"

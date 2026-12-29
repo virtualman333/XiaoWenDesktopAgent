@@ -35,6 +35,7 @@ import type {
 
   ChatSession,
   PasteAttachment,
+  ProcessStep,
   QueuedTask,
   TodoState,
   ToolRequestPayload,
@@ -44,6 +45,50 @@ import type {
 } from './types'
 
 const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+const taskAssistant = new Map<string, string>()
+
+function messageForTask(taskId: string): ChatMessageUi | undefined {
+  const id = taskAssistant.get(taskId)
+  if (!id) return undefined
+  for (const s of allSessions.value) {
+    const m = s.messages.find((x) => x.id === id)
+    if (m) return m
+  }
+  return undefined
+}
+
+function appendProcess(
+  taskId: string,
+  step: Omit<ProcessStep, 'ts'>,
+) {
+  const msg = messageForTask(taskId)
+  if (!msg) return
+  if (!msg.process) msg.process = []
+  msg.process.push({ ...step, ts: Date.now() })
+  if (msg.process.length > 60) msg.process.splice(0, msg.process.length - 60)
+}
+
+function shortPath(s: string): string {
+  return s.replace(/\\/g, '/').split('/').filter(Boolean).slice(-2).join('/')
+}
+
+function toolStepLabel(name: string, ok: boolean, summary?: string): string {
+  const tail = summary ? ` ${shortPath(summary).slice(0, 80)}` : ''
+  const verb = ok ? '已' : '未能'
+  switch (name) {
+    case 'read_file': return `${verb}读取${tail}`
+    case 'write_file': return `${verb}写入${tail}`
+    case 'edit_file': return `${verb}编辑${tail}`
+    case 'list_dir': return `${verb}列目录${tail}`
+    case 'search_files': return `${verb}搜索${tail}`
+    case 'exec_command': return `${verb}执行命令${ok && summary ? `：${summary.slice(0, 80)}` : ''}`
+    case 'screenshot': return `${verb}截屏`
+    case 'get_system_info': return `${verb}获取系统信息`
+    case 'todo_write': return `${verb}更新任务清单`
+    case 'todo_read': return `${verb}读取任务清单`
+    default: return `${verb}执行 ${name}`
+  }
+}
 const DEFAULT_WORKSPACE: Workspace = { id: 'default', name: '默认空间', dirs: [] }
 const makeSession = (workspaceId: string): ChatSession => ({
   id: uid(),
@@ -230,10 +275,10 @@ onMounted(async () => {
       if (msg) msg.text += p.delta
     }),
     onChatReasoning((p) => {
-      const task = activeTask.value?.id === p.taskId ? activeTask.value : queue.value.find((t) => t.id === p.taskId)
-      const s = allSessions.value.find((x) => x.id === p.sessionId)
-      const msg = s?.messages.find((m) => m.id === task?.assistantMessageId)
-      if (msg) msg.reasoningChars = p.chars
+      const msg = messageForTask(p.taskId)
+      if (!msg) return
+      msg.reasoningChars = p.chars
+      if (p.delta) msg.reasoningText = ((msg.reasoningText || '') + p.delta).slice(-6000)
     }),
     onChatDone((p) => {
       const finished = activeTask.value?.id === p.taskId ? activeTask.value : null
@@ -250,6 +295,15 @@ onMounted(async () => {
           msg.error = true
         }
       }
+      appendProcess(p.taskId, {
+        kind: 'done',
+        text: p.ok
+          ? `已完成（${Math.max(1, Math.round(p.elapsedMs / 1000))} s）`
+          : p.text === '已停止'
+            ? '已中断'
+            : `请求失败：${p.text.slice(0, 120)}`,
+        ok: p.ok,
+      })
       activeTask.value = null
       const wasInterrupted = queue.value.some((t) => t.interrupt)
       if (!p.ok && p.text === '已停止' && wasInterrupted) {
@@ -281,13 +335,26 @@ onMounted(async () => {
         (x) => !(x.taskId === p.taskId && x.callId === p.callId),
       )
       toolRequests.value.push(p)
+      appendProcess(p.taskId, {
+        kind: 'tool',
+        text: `调用 ${p.name}${p.summary ? `：${shortPath(p.summary).slice(0, 80)}` : ''}`,
+      })
       status.value = `等待工具确认：${p.name}`
     }),
     onToolResult((p) => {
+      const req = toolRequests.value.find(
+        (x) => x.taskId === p.taskId && x.callId === p.callId,
+      )
       toolRequests.value = toolRequests.value.filter(
         (x) => !(x.taskId === p.taskId && x.callId === p.callId),
       )
       toolResults.value = [...toolResults.value.slice(-19), p]
+      appendProcess(p.taskId, {
+        kind: 'tool',
+        text: toolStepLabel(p.name, p.ok, req?.summary),
+        ok: p.ok,
+        detail: p.ok ? undefined : p.output.slice(0, 160),
+      })
       status.value = p.ok ? `工具完成：${p.name}` : `工具失败：${p.name}`
     }),
     onTodoUpdated((p) => {
@@ -295,6 +362,9 @@ onMounted(async () => {
     }),
     onAgentStatus((p) => {
       status.value = p.text
+      if (/重试|自动推进|已达|清单|停止|中断|阶段/.test(p.text)) {
+        appendProcess(p.taskId, { kind: 'status', text: p.text })
+      }
     }),
   ])
 })
@@ -591,6 +661,7 @@ function enqueue(text: string, attachments: PasteAttachment[], interrupt = false
     assistantMessageId,
     interrupt,
   }
+  taskAssistant.set(task.id, assistantMessageId)
   queue.value = insertTask(queue.value, task, interrupt)
   if (interrupt) {
     if (activeTask.value) void api.stopChat()
