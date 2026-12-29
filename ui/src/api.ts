@@ -18,6 +18,7 @@ import type {
 export const api = {
   bootstrap: () => invoke<Bootstrap>('bootstrap'),
   getConfigDir: () => invoke<string>('get_config_dir'),
+  petLoaded: () => invoke<void>('pet_loaded'),
   pickDirectory: () => invoke<string | null>('pick_directory'),
   enhancePrompt: (text: string) => invoke<string>('enhance_prompt', { text }),
   openExternal: (url: string) => invoke<void>('open_external', { url }),

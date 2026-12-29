@@ -22,6 +22,14 @@ pub fn run() -> Result<(), String> {
     let _enter = runtime.enter();
 
     tauri::Builder::default()
+        .on_page_load(|window, payload| {
+            core::logger::info(format!(
+                "页面加载 {} {:?}: {}",
+                window.label(),
+                payload.event(),
+                payload.url()
+            ));
+        })
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::new()?)
@@ -45,6 +53,7 @@ pub fn run() -> Result<(), String> {
             let pet_enabled = crate::core::config::bool_of(&cfg, "petEnabled", true);
             if pet_enabled {
                 if let Some(pet) = app.get_webview_window("pet") {
+                    crate::core::logger::info(format!("宠物窗口初始 URL：{}", pet.url().map(|u| u.to_string()).unwrap_or_else(|e| e.to_string())));
                     let size = cfg
                         .get("petSize")
                         .and_then(|v| v.as_f64())
@@ -67,6 +76,7 @@ pub fn run() -> Result<(), String> {
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap,
             commands::get_config_dir,
+            commands::pet_loaded,
             commands::pick_directory,
             commands::open_external,
             commands::enhance_prompt,
@@ -99,10 +109,9 @@ fn acquire_single_instance() -> Result<(), String> {
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::core::PCWSTR;
 
-    let name: Vec<u16> = "Local\\XiaoWenAssistantSingleInstance"
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
+    let mutex_name = std::env::var("XIAOWEN_SINGLE_INSTANCE_NAME")
+        .unwrap_or_else(|_| "Local\\XiaoWenAssistantSingleInstance".into());
+    let name: Vec<u16> = mutex_name.encode_utf16().chain(Some(0)).collect();
     unsafe {
         let handle = CreateMutexW(None, false, PCWSTR(name.as_ptr()))
             .map_err(|e| format!("单实例锁创建失败: {e}"))?;

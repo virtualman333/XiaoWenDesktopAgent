@@ -5,6 +5,7 @@ import { api } from './api'
 import './pet.css'
 
 const root = document.getElementById('pet')!
+void api.petLoaded().catch(() => {})
 
 const PENGUIN_SVG = `
 <svg viewBox="0 0 140 140" xmlns="http://www.w3.org/2000/svg" class="penguin" id="penguin">

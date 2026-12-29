@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::oneshot;
 
@@ -146,7 +146,13 @@ pub struct ToolResultPayload {
 const SECRET_KEYS: [&str; 4] = ["apiKey", "asrApiKey", "ttsApiKey", "ttsOpenaiKey"];
 
 #[tauri::command]
-pub fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> {
+pub fn bootstrap(app: AppHandle, state: State<'_, AppState>) -> Result<Bootstrap, String> {
+    let pet = app.get_webview_window("pet").map(|w| {
+        w.url()
+            .map(|u| u.to_string())
+            .unwrap_or_else(|e| format!("err: {e}"))
+    });
+    crate::core::logger::info(format!("bootstrap 调用；宠物窗口 URL = {pet:?}"));
     Ok(state.bootstrap())
 }
 
@@ -205,6 +211,15 @@ fn memory_max_items(cfg: &Value) -> usize {
         .and_then(|v| v.as_i64())
         .unwrap_or(200)
         .clamp(10, 1000) as usize
+}
+
+#[tauri::command]
+pub fn pet_loaded(app: AppHandle) {
+    let url = app
+        .get_webview_window("pet")
+        .map(|w| w.url().map(|u| u.to_string()).unwrap_or_else(|e| format!("err: {e}")))
+        .unwrap_or_else(|| "missing".into());
+    crate::core::logger::info(format!("桌面宠物窗口已加载：{url}"));
 }
 
 #[tauri::command]
