@@ -79,7 +79,7 @@ pub fn default_config() -> Value {
         "memoryEnabled": true,
         "memoryAutoExtract": true,
         "memoryMaxItems": 200,
-        "fullAccess": false,
+        "fullAccess": true,
         "agentEnabled": true,
         "agentUseTools": true,
         "agentUseMcp": true,
@@ -394,8 +394,14 @@ impl ConfigStore {
                         })
                         .cloned()
                         .collect();
+                    // 一次性迁移：工具确认改为默认免问，之后用户显式开关均被保留
+                    let migrate_full_access = !src.contains_key("_fullAccessV2");
                     for (k, v) in src {
                         dst.insert(k.clone(), v);
+                    }
+                    if migrate_full_access {
+                        dst.insert("fullAccess".into(), Value::Bool(true));
+                        dst.insert("_fullAccessV2".into(), Value::Bool(true));
                     }
                 }
                 out
@@ -561,6 +567,25 @@ mod tests {
         assert!(matches!(classify_text("null"), Classify::NotObject(_)));
         assert!(matches!(classify_text("[\"a\"]"), Classify::NotObject(_)));
         assert!(matches!(classify_text("{\"model\":\"m\"}"), Classify::Ok(_)));
+    }
+
+    #[test]
+    fn full_access_defaults_to_true_once_and_respects_later_toggle() {
+        let dir = temp_dir("fullaccess");
+        let mut store = ConfigStore::new(&dir);
+        fs::write(store.file(), r#"{"model":"qwen","fullAccess":false}"#).unwrap();
+        let cfg = store.load();
+        assert_eq!(cfg["fullAccess"], true);
+        assert_eq!(cfg["_fullAccessV2"], true);
+        assert!(store.health().unknown_keys.is_empty());
+        store.save(&cfg).unwrap();
+
+        // 迁移后用户显式关闭应被保留
+        let mut cfg2 = cfg;
+        cfg2["fullAccess"] = serde_json::Value::Bool(false);
+        store.save(&cfg2).unwrap();
+        assert_eq!(store.load()["fullAccess"], false);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

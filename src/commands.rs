@@ -520,7 +520,7 @@ pub async fn send_chat(
             mode == "task"
                 && bool_of(&cfg, "agentEnabled", true)
                 && bool_of(&cfg, "agentUseTools", true),
-            bool_of(&cfg, "fullAccess", false),
+            bool_of(&cfg, "fullAccess", true),
             cfg.get("orchMaxTasks")
                 .and_then(|v| v.as_i64())
                 .unwrap_or(6)

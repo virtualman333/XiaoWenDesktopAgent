@@ -219,6 +219,9 @@ async fn exec_command_with_dirs(args: &Value, dirs: &[String]) -> Result<String,
     let command = str_arg(args, "command")?;
     let mut cmd = Command::new("powershell");
     cmd.args(["-NoProfile", "-NonInteractive", "-Command", &command]);
+    // 不弹出黑色控制台窗口
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     if let Some(base) = dirs.first() {
         cmd.current_dir(base);
     }
