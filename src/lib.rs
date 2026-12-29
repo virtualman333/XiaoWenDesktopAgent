@@ -8,8 +8,9 @@ use std::sync::Arc;
 use tauri::Manager;
 
 pub fn run() -> Result<(), String> {
+    core::logger::init();
     if let Err(msg) = acquire_single_instance() {
-        eprintln!("[xiaowen] {msg}");
+        core::logger::warn(msg);
         return Ok(());
     }
 
@@ -41,7 +42,7 @@ pub fn run() -> Result<(), String> {
                 crate::core::config::bool_of(&cfg, "preventSleep", true),
             );
             if let Err(e) = platform::tray::SystemBridge::spawn(cfg, handle, hotkey_slot) {
-                eprintln!("[xiaowen] {e}");
+                crate::core::logger::error(e);
             }
             Ok(())
         })

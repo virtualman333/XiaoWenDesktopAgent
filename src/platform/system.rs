@@ -31,8 +31,18 @@ mod win {
         }
     }
 
+    /// 仅允许安装后的程序写开机自启，避免把构建目录路径写进 Run 键。
+    pub fn is_installed_exe(path: &std::path::Path) -> bool {
+        let s = path.to_string_lossy().to_ascii_lowercase();
+        !(s.contains("\\target\\debug\\") || s.contains("\\target\\release\\")
+            || s.contains("/target/debug/") || s.contains("/target/release/"))
+    }
+
     pub fn set_auto_start(enabled: bool) -> Result<(), String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        if enabled && !is_installed_exe(&exe) {
+            return Err("请先通过安装包启动，再开启开机自动启动".into());
+        }
         let key_path = wide(RUN_KEY);
         let value_name = wide(APP_NAME);
         unsafe {
@@ -77,4 +87,18 @@ pub fn apply_power_state(prevent: bool) {
 
 pub fn set_auto_start(enabled: bool) -> Result<(), String> {
     win::set_auto_start(enabled)
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn rejects_build_dir_exe_for_autostart() {
+        assert!(!super::win::is_installed_exe(std::path::Path::new(
+            r"E:\agent\小问\XiaoWenRust\target\release\xiaowen-rust.exe"
+        )));
+        assert!(super::win::is_installed_exe(std::path::Path::new(
+            r"C:\Users\virtualman\AppData\Local\Programs\小问助手\xiaowen-rust.exe"
+        )));
+    }
 }

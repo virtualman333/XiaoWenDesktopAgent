@@ -30,6 +30,8 @@ pub struct AppState {
     pub models: Mutex<Vec<String>>,
     pub hotkey_error: Arc<Mutex<Option<String>>>,
     pub pending_approvals: Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>,
+    /// 串行化所有 config.json 读-改-写，避免主窗与宠物窗并发覆盖
+    pub cfg_write: Mutex<()>,
 }
 
 impl AppState {
@@ -45,6 +47,7 @@ impl AppState {
             models,
             hotkey_error: Arc::new(Mutex::new(None)),
             pending_approvals: Arc::new(Mutex::new(HashMap::new())),
+            cfg_write: Mutex::new(()),
         })
     }
 
@@ -192,6 +195,11 @@ pub fn memory_feedback(positive: bool, message_text: String) -> Result<memory::M
     Ok(data)
 }
 
+/// 兼容旧版 agentUseMemory 开关：任一关闭即关闭记忆。
+fn memory_enabled(cfg: &Value) -> bool {
+    bool_of(cfg, "memoryEnabled", true) && bool_of(cfg, "agentUseMemory", true)
+}
+
 fn memory_max_items(cfg: &Value) -> usize {
     cfg.get("memoryMaxItems")
         .and_then(|v| v.as_i64())
@@ -283,6 +291,7 @@ pub fn set_config(
     let Some(patch_obj) = patch.as_object() else {
         return Err("配置补丁必须是对象".into());
     };
+    let _write = state.cfg_write.lock().unwrap_or_else(|e| e.into_inner());
     let mut cfg = state.cfg.lock().unwrap_or_else(|e| e.into_inner()).clone();
     for (k, v) in patch_obj {
         let value = if SECRET_KEYS.contains(&k.as_str())
@@ -325,6 +334,7 @@ pub fn select_model(state: State<'_, AppState>, model: String) -> Result<Bootstr
     if model.is_empty() {
         return Err("模型名不能为空".into());
     }
+    let _write = state.cfg_write.lock().unwrap_or_else(|e| e.into_inner());
     let mut cfg = state.cfg.lock().unwrap_or_else(|e| e.into_inner()).clone();
     cfg["model"] = Value::String(model);
     state
@@ -362,6 +372,7 @@ pub fn read_clipboard_attachments() -> Result<Vec<PasteAttachment>, String> {
 /// 追加对话记录到 config.json 的 history（与旧版字段兼容）。
 #[tauri::command]
 pub fn append_chat_history(state: State<'_, AppState>, entry: Value) -> Result<(), String> {
+    let _write = state.cfg_write.lock().unwrap_or_else(|e| e.into_inner());
     let mut cfg = state.cfg.lock().unwrap_or_else(|e| e.into_inner()).clone();
     config::append_history(&mut cfg, entry);
     state
@@ -380,6 +391,7 @@ pub fn save_workspace_state(
     workspaces: Value,
     sessions: Value,
 ) -> Result<(), String> {
+    let _write = state.cfg_write.lock().unwrap_or_else(|e| e.into_inner());
     let mut cfg = state.cfg.lock().unwrap_or_else(|e| e.into_inner()).clone();
     cfg["workspaces"] = workspaces;
     cfg["sessions"] = sessions;
@@ -469,7 +481,7 @@ pub async fn send_chat(
                 .and_then(|v| v.as_i64())
                 .unwrap_or(6)
                 .clamp(1, 10) as usize,
-            bool_of(&cfg, "memoryEnabled", true),
+            memory_enabled(&cfg),
             bool_of(&cfg, "memoryAutoExtract", true),
             memory_max_items(&cfg),
         )
@@ -609,8 +621,13 @@ pub async fn send_chat(
                 Err(e) => (false, e),
             }
         };
-        // 后台异步提取长期记忆（不阻塞队列）
-        if memory_auto && ok && !last_user_text.trim().is_empty() && !text.trim().is_empty() {
+        // 后台异步提取长期记忆（节流：任务模式或显式记忆意图，间隔至少 30s）
+        let last_extract = memory::load().last_extract_at;
+        if memory_auto
+            && ok
+            && memory::should_extract(&mode, &last_user_text, memory::now_secs(), last_extract)
+            && !text.trim().is_empty()
+        {
             let ex_base = base.clone();
             let ex_key = api_key.clone();
             let ex_model = model.clone();
@@ -815,10 +832,8 @@ async fn extract_memory(
         return;
     };
     let extracted = memory::parse_extracted(&out);
-    if extracted.is_empty() {
-        return;
-    }
     let mut data = memory::load();
+    data.last_extract_at = memory::now_secs();
     let mut added = false;
     for (kind, content) in extracted {
         if memory::add_item(&mut data, &kind, &content, "auto") {
@@ -827,8 +842,8 @@ async fn extract_memory(
     }
     if added {
         memory::prune(&mut data, max_items);
-        let _ = memory::save(&data);
     }
+    let _ = memory::save(&data);
 }
 
 /// 模式系统提示：问答求快、任务求完整交付；用户自定义 systemPrompt 追加在后。

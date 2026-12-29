@@ -114,20 +114,34 @@ pub fn tools_schema() -> Value {
     ])
 }
 
-/// 高风险破坏性命令特征：即使 fullAccess 开启也不自动放行。
-const HIGH_RISK_PATTERNS: [&str; 14] = [
-    "format ", "diskpart", "remove-item", "del /s", "del /f", "rmdir /s", "rd /s",
-    "reg delete", "stop-process", "taskkill", "shutdown", "restart-computer",
-    "bcdedit", "clear-disk",
+/// 高风险破坏性命令特征与别名：命中后始终需显式确认。
+const HIGH_RISK_PHRASES: [&str; 11] = [
+    "format ", "diskpart", "remove-item", "reg delete", "stop-process", "taskkill",
+    "shutdown", "restart-computer", "bcdedit", "clear-disk", "clear-content",
 ];
+const HIGH_RISK_TOKENS: [&str; 9] = [
+    "ri", "rm", "rmdir", "rd", "del", "erase", "format-volume", "takeown", "icacls",
+];
+
+pub fn is_high_risk_command(command: &str) -> bool {
+    let lower = command.to_ascii_lowercase();
+    if HIGH_RISK_PHRASES.iter().any(|p| lower.contains(p)) {
+        return true;
+    }
+    let first = lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+        .find(|s| !s.is_empty())
+        .unwrap_or("");
+    HIGH_RISK_TOKENS.contains(&first)
+}
 
 pub fn classify_risk(name: &str, args: &Value) -> Risk {
     match name {
         "get_system_info" | "list_dir" | "read_file" | "search_files" | "screenshot" => Risk::Low,
         "write_file" => Risk::Medium,
         "exec_command" => {
-            let cmd = args.get("command").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
-            if HIGH_RISK_PATTERNS.iter().any(|p| cmd.contains(p)) {
+            let cmd = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
+            if is_high_risk_command(cmd) {
                 Risk::High
             } else {
                 Risk::Medium
@@ -420,6 +434,10 @@ mod tests {
             classify_risk("exec_command", &json!({"command":"Remove-Item -Recurse C:\\"})),
             Risk::High
         );
+        assert_eq!(classify_risk("exec_command", &json!({"command":"ri -Recurse ."})), Risk::High);
+        assert_eq!(classify_risk("exec_command", &json!({"command":"del /S /Q *.log"})), Risk::High);
+        assert_eq!(classify_risk("exec_command", &json!({"command":"ipconfig"})), Risk::Medium);
+        assert_eq!(classify_risk("exec_command", &json!({"command":"Get-ChildItem model"})), Risk::Medium);
         assert_eq!(classify_risk("write_file", &json!({"path":"a"})), Risk::Medium);
     }
 

@@ -31,6 +31,8 @@ pub struct MemoryData {
     pub positive: u32,
     pub negative: u32,
     pub style_hint: String,
+    #[serde(default)]
+    pub last_extract_at: u64,
 }
 
 impl Default for MemoryData {
@@ -41,8 +43,21 @@ impl Default for MemoryData {
             positive: 0,
             negative: 0,
             style_hint: String::new(),
+            last_extract_at: 0,
         }
     }
+}
+
+const MEMORY_INTENT: [&str; 9] = [
+    "记住", "以后", "偏好", "不要", "喜欢", "我是", "叫我", "约定", "每次",
+];
+
+/// 提取节流：仅任务模式或显式记忆意图触发，且两次提取至少间隔 30 秒。
+pub fn should_extract(mode: &str, user_text: &str, now: u64, last_at: u64) -> bool {
+    if now.saturating_sub(last_at) < 30 {
+        return false;
+    }
+    mode == "task" || MEMORY_INTENT.iter().any(|k| user_text.contains(k))
 }
 
 pub fn now_secs() -> u64 {
@@ -277,6 +292,15 @@ mod tests {
         prune(&mut d, 10);
         assert_eq!(d.items.len(), 10);
         assert!(d.items.iter().any(|m| m.hits == 10));
+    }
+
+    #[test]
+    fn extraction_throttled_to_task_or_explicit_intent() {
+        assert!(!should_extract("qa", "你好", 100, 0));
+        assert!(should_extract("qa", "以后请叫我 virtualman", 100, 0));
+        assert!(should_extract("task", "查一下 ipconfig", 100, 0));
+        assert!(!should_extract("task", "查一下 ipconfig", 110, 100));
+        assert!(should_extract("task", "查一下 ipconfig", 200, 100));
     }
 
     #[test]

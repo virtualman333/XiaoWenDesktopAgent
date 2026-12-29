@@ -157,7 +157,9 @@ watch(active, async (v) => {
 
 async function setMemorySwitch(key: 'memoryEnabled' | 'memoryAutoExtract', value: boolean) {
   try {
-    const boot = await api.setConfig({ [key]: value })
+    const patch: Record<string, unknown> = { [key]: value }
+    if (key === 'memoryEnabled') patch.agentUseMemory = value
+    const boot = await api.setConfig(patch)
     emit('saved', boot.config)
     if (key === 'memoryEnabled') memEnabled.value = value
     else memAutoExtract.value = value
@@ -271,7 +273,7 @@ async function save() {
           <span>{{ c.label }}</span>
         </button>
 
-        <div class="mt-auto px-1 text-[11px]" style="color: var(--muted)">v2.8.0 · Rust</div>
+        <div class="mt-auto px-1 text-[11px]" style="color: var(--muted)">v2.8.1 · Rust</div>
       </aside>
 
       <!-- 右侧内容 -->
@@ -719,7 +721,7 @@ async function save() {
               </div>
               <div class="flex items-center justify-between text-[12px]">
                 <span style="color: var(--muted)">版本</span>
-                <span>v2.8.0 · Rust / Tauri v2</span>
+                <span>v2.8.1 · Rust / Tauri v2</span>
               </div>
             </div>
           </template>

@@ -42,14 +42,14 @@ impl SystemBridge {
             if let Err(e) = menu.append_items(&[
                 &i_panel, &i_pet, &i_voice, &i_update, &i_settings, &i_quit,
             ]) {
-                eprintln!("[xiaowen] 托盘菜单构建失败: {e}");
+                crate::core::logger::error(format!("托盘菜单构建失败: {e}"));
                 return;
             }
 
             let icon = match load_tray_icon() {
                 Ok(i) => i,
                 Err(e) => {
-                    eprintln!("[xiaowen] 托盘图标加载失败: {e}");
+                    crate::core::logger::error(format!("托盘图标加载失败: {e}"));
                     return;
                 }
             };
@@ -62,7 +62,7 @@ impl SystemBridge {
             {
                 Ok(t) => t,
                 Err(e) => {
-                    eprintln!("[xiaowen] 托盘创建失败: {e}");
+                    crate::core::logger::error(format!("托盘创建失败: {e}"));
                     return;
                 }
             };
@@ -77,7 +77,7 @@ impl SystemBridge {
                     hotkey_error = Some(format!("{hotkey_spec} 被占用（旧版可能仍在运行）"));
                 }
                 if m.register(pet_hotkey).is_err() {
-                    eprintln!("[xiaowen] 宠物热键 {pet_hotkey_spec} 被占用，已跳过");
+                    crate::core::logger::warn(format!("宠物热键 {pet_hotkey_spec} 被占用，已跳过"));
                 }
             } else {
                 hotkey_error = Some("全局热键管理器不可用".into());
