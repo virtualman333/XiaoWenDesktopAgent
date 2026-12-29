@@ -15,6 +15,8 @@ import {
   onSystemEvent,
   onTodoUpdated,
   onAgentStatus,
+  onScheduleFired,
+  onScheduleUpdated,
   onToolRequest,
   onToolResult,
 } from './api'
@@ -37,6 +39,7 @@ import type {
   PasteAttachment,
   ProcessStep,
   QueuedTask,
+  ScheduleData,
   TodoState,
   ToolRequestPayload,
   ToolResultPayload,
@@ -134,6 +137,7 @@ const fullAccess = ref(false)
 const toolRequests = ref<ToolRequestPayload[]>([])
 const toolResults = ref<ToolResultPayload[]>([])
 const todoState = ref<TodoState | null>(null)
+const scheduleData = ref<ScheduleData>({ items: [] })
 
 watch(dark, (v) => document.documentElement.classList.toggle('dark', v), { immediate: true })
 watch(mode, (v) => localStorage.setItem('xiaowen-mode', v))
@@ -262,6 +266,7 @@ onMounted(async () => {
     await syncPetWindow()
     if (status.value === '就绪') await refreshModels(true)
     todoState.value = await api.todoList().catch(() => null)
+    scheduleData.value = await api.scheduleList().catch(() => ({ items: [] }))
     window.setTimeout(() => void runUpdateCheck(), 2000)
   } catch (e) {
     status.value = String(e)
@@ -365,6 +370,13 @@ onMounted(async () => {
       if (/重试|自动推进|已达|清单|停止|中断|阶段/.test(p.text)) {
         appendProcess(p.taskId, { kind: 'status', text: p.text })
       }
+    }),
+    onScheduleUpdated((p) => {
+      scheduleData.value = p
+    }),
+    onScheduleFired((p) => {
+      status.value = `定时任务触发：${p.title}`
+      enqueue(`[定时任务：${p.title}]\n${p.prompt}`, [], false)
     }),
   ])
 })
@@ -871,6 +883,7 @@ function removeAttachment(idx: number) {
       :pet-enabled="config.petEnabled !== false"
       :workspace-name="workspaces.find((w) => w.id === activeWorkspaceId)?.name || '默认空间'"
       :workspace-dirs="activeWorkspaceDirs"
+      :schedule-data="scheduleData"
       @close="settingsOpen = false"
       @saved="(c) => { config = c }"
       @models-updated="(list) => { models = list; status = `已加载 ${list.length} 个模型` }"

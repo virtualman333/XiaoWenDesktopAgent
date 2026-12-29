@@ -5,6 +5,7 @@ import {
   ArrowUp,
   Brain,
   Check,
+  Clock,
   Download,
   Folder,
   Info,
@@ -13,11 +14,12 @@ import {
   Shield,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   X,
 } from '@lucide/vue'
 import { api } from '../api'
 import { moveModel, sortModels } from '../models'
-import type { MemoryData } from '../types'
+import type { MemoryData, ScheduleData, ScheduleItem } from '../types'
 
 const props = defineProps<{
   open: boolean
@@ -27,6 +29,7 @@ const props = defineProps<{
   petEnabled: boolean
   workspaceName: string
   workspaceDirs: string[]
+  scheduleData: ScheduleData
 }>()
 
 const emit = defineEmits<{
@@ -41,11 +44,12 @@ const emit = defineEmits<{
   removeWorkspaceDir: [dir: string]
 }>()
 
-type Category = 'general' | 'permission' | 'memory' | 'model' | 'update' | 'about'
+type Category = 'general' | 'permission' | 'memory' | 'schedule' | 'model' | 'update' | 'about'
 const CATEGORIES: Array<{ id: Category; label: string }> = [
   { id: 'general', label: '常规' },
   { id: 'permission', label: '权限' },
   { id: 'memory', label: '记忆与进化' },
+  { id: 'schedule', label: '定时任务' },
   { id: 'model', label: '模型' },
   { id: 'update', label: '更新' },
   { id: 'about', label: '关于' },
@@ -117,6 +121,70 @@ watch(
 function match(text: string): boolean {
   const q = query.value.trim().toLowerCase()
   return !q || text.toLowerCase().includes(q)
+}
+
+const schTitle = ref('')
+const schPrompt = ref('')
+const schKind = ref<'once' | 'daily' | 'weekly' | 'interval'>('daily')
+const schDate = ref('')
+const schTime = ref('09:00')
+const schWeekdays = ref<number[]>([1, 2, 3, 4, 5])
+const schInterval = ref(60)
+const schError = ref('')
+const schSaving = ref(false)
+const WEEKDAYS = [
+  { id: 1, label: '一' },
+  { id: 2, label: '二' },
+  { id: 3, label: '三' },
+  { id: 4, label: '四' },
+  { id: 5, label: '五' },
+  { id: 6, label: '六' },
+  { id: 7, label: '日' },
+]
+
+function describeSchedule(s: ScheduleItem): string {
+  if (s.kind === 'once') return `${s.date ?? ''} ${s.time ?? ''}`
+  if (s.kind === 'daily') return `每天 ${s.time ?? ''}`
+  if (s.kind === 'weekly') {
+    return `${s.weekdays.map((d) => WEEKDAYS.find((x) => x.id === d)?.label ?? d).join('、')} ${s.time ?? ''}`
+  }
+  return `每 ${s.intervalMin ?? 0} 分钟`
+}
+
+function toggleWeekday(id: number) {
+  schWeekdays.value = schWeekdays.value.includes(id)
+    ? schWeekdays.value.filter((d) => d !== id)
+    : [...schWeekdays.value, id].sort()
+}
+
+async function createSchedule() {
+  schError.value = ''
+  schSaving.value = true
+  try {
+    await api.scheduleCreate({
+      title: schTitle.value,
+      prompt: schPrompt.value,
+      kind: schKind.value,
+      date: schKind.value === 'once' ? schDate.value : null,
+      time: schKind.value === 'interval' ? null : schTime.value,
+      weekdays: schKind.value === 'weekly' ? schWeekdays.value : [],
+      intervalMin: schKind.value === 'interval' ? Number(schInterval.value) : null,
+    })
+    schTitle.value = ''
+    schPrompt.value = ''
+  } catch (e) {
+    schError.value = String(e)
+  } finally {
+    schSaving.value = false
+  }
+}
+
+async function toggleSchedule(id: string, enabled?: boolean) {
+  try { await api.scheduleToggle(id, enabled) } catch (e) { schError.value = String(e) }
+}
+
+async function deleteSchedule(id: string) {
+  try { await api.scheduleDelete(id) } catch (e) { schError.value = String(e) }
 }
 
 async function setSwitch(key: 'autoStart' | 'preventSleep' | 'fullAccess', value: boolean) {
@@ -267,13 +335,13 @@ async function save() {
           @click="active = c.id"
         >
           <component
-            :is="c.id === 'general' ? SlidersHorizontal : c.id === 'permission' ? Shield : c.id === 'memory' ? Brain : c.id === 'model' ? Sparkles : c.id === 'update' ? Download : Info"
+            :is="c.id === 'general' ? SlidersHorizontal : c.id === 'permission' ? Shield : c.id === 'memory' ? Brain : c.id === 'schedule' ? Clock : c.id === 'model' ? Sparkles : c.id === 'update' ? Download : Info"
             :size="14"
           />
           <span>{{ c.label }}</span>
         </button>
 
-        <div class="mt-auto px-1 text-[11px]" style="color: var(--muted)">v3.1.0 · Rust</div>
+        <div class="mt-auto px-1 text-[11px]" style="color: var(--muted)">v3.2.0 · Rust</div>
       </aside>
 
       <!-- 右侧内容 -->
@@ -594,6 +662,132 @@ async function save() {
             </div>
           </template>
 
+          <!-- 定时任务 -->
+          <template v-else-if="active === 'schedule'">
+            <h2 class="mb-4 text-[14px] font-semibold" style="color: var(--muted)">定时任务</h2>
+            <div class="flex flex-col gap-5">
+              <div>
+                <div class="mb-2 text-[13px] font-medium">已编排任务（{{ props.scheduleData.items.length }}）</div>
+                <div class="rounded-lg border p-1" style="background: var(--bg); border-color: var(--border)">
+                  <div
+                    v-for="s in props.scheduleData.items"
+                    :key="s.id"
+                    class="flex items-center gap-2 rounded-md px-2 py-1.5 text-[12px]"
+                  >
+                    <Clock :size="12" style="color: var(--brand)" class="shrink-0" />
+                    <div class="min-w-0 flex-1">
+                      <div class="truncate font-medium" :style="{ color: s.enabled ? 'var(--text)' : 'var(--muted)' }">
+                        {{ s.title }}
+                        <span class="ml-1 font-normal text-[11px]" style="color: var(--muted)">{{ describeSchedule(s) }}</span>
+                      </div>
+                      <div class="truncate text-[11px]" style="color: var(--muted)" :title="s.prompt">
+                        {{ s.prompt }} · 已触发 {{ s.fireCount }} 次
+                      </div>
+                    </div>
+                    <button
+                      class="rounded px-2 py-0.5 text-[11px] hover:bg-[var(--hover)]"
+                      style="color: s.enabled ? 'var(--brand)' : 'var(--muted)'"
+                      @click="toggleSchedule(s.id)"
+                    >{{ s.enabled ? '停用' : '启用' }}</button>
+                    <button
+                      class="p-1 hover:text-[var(--danger)]"
+                      style="color: var(--muted)"
+                      title="删除任务"
+                      @click="deleteSchedule(s.id)"
+                    >
+                      <Trash2 :size="12" />
+                    </button>
+                  </div>
+                  <div v-if="!props.scheduleData.items.length" class="py-3 text-center text-[11px]" style="color: var(--muted)">
+                    暂无定时任务；也可在对话里让小问直接编排
+                  </div>
+                </div>
+              </div>
+
+              <div class="rounded-lg border p-3" style="border-color: var(--border); background: var(--surface)">
+                <div class="mb-2 text-[13px] font-medium">新建定时任务</div>
+                <div class="grid grid-cols-2 gap-2">
+                  <input
+                    v-model="schTitle"
+                    placeholder="任务标题"
+                    class="rounded-lg border px-2.5 py-1.5 text-[12px] outline-none"
+                    style="background: var(--bg); border-color: var(--border); color: var(--text)"
+                  />
+                  <select
+                    v-model="schKind"
+                    class="rounded-lg border px-2.5 py-1.5 text-[12px] outline-none"
+                    style="background: var(--bg); border-color: var(--border); color: var(--text)"
+                  >
+                    <option value="once">一次性</option>
+                    <option value="daily">每天</option>
+                    <option value="weekly">每周</option>
+                    <option value="interval">每隔 N 分钟</option>
+                  </select>
+                </div>
+                <div class="mt-2 flex flex-wrap items-center gap-2">
+                  <template v-if="schKind === 'once'">
+                    <input
+                      v-model="schDate"
+                      type="date"
+                      class="rounded-lg border px-2 py-1 text-[12px] outline-none"
+                      style="background: var(--bg); border-color: var(--border); color: var(--text)"
+                    />
+                  </template>
+                  <template v-if="schKind !== 'interval'">
+                    <input
+                      v-model="schTime"
+                      type="time"
+                      class="rounded-lg border px-2 py-1 text-[12px] outline-none"
+                      style="background: var(--bg); border-color: var(--border); color: var(--text)"
+                    />
+                  </template>
+                  <div v-if="schKind === 'weekly'" class="flex items-center gap-1">
+                    <button
+                      v-for="d in WEEKDAYS"
+                      :key="d.id"
+                      class="h-6 w-6 rounded text-[11px]"
+                      :style="{
+                        background: schWeekdays.includes(d.id) ? 'var(--brand)' : 'var(--hover)',
+                        color: schWeekdays.includes(d.id) ? '#fff' : 'var(--muted)',
+                      }"
+                      @click="toggleWeekday(d.id)"
+                    >{{ d.label }}</button>
+                  </div>
+                  <div v-if="schKind === 'interval'" class="flex items-center gap-1.5 text-[12px]" style="color: var(--muted)">
+                    每隔
+                    <input
+                      v-model.number="schInterval"
+                      type="number"
+                      min="1"
+                      max="10080"
+                      class="w-16 rounded-lg border px-2 py-1 text-[12px] outline-none"
+                      style="background: var(--bg); border-color: var(--border); color: var(--text)"
+                    />
+                    分钟
+                  </div>
+                </div>
+                <textarea
+                  v-model="schPrompt"
+                  rows="2"
+                  placeholder="到点后交给小问执行的任务指令，例如：汇总今天的提交并生成简报"
+                  class="mt-2 w-full resize-none rounded-lg border px-2.5 py-1.5 text-[12px] outline-none"
+                  style="background: var(--bg); border-color: var(--border); color: var(--text)"
+                />
+                <div v-if="schError" class="mt-1 text-[11px]" style="color: var(--danger)">{{ schError }}</div>
+                <div class="mt-2 flex justify-end">
+                  <button
+                    class="flex h-7 items-center gap-1 rounded-lg px-3 text-[12px] font-medium text-white disabled:opacity-50"
+                    style="background: var(--brand)"
+                    :disabled="schSaving"
+                    @click="createSchedule"
+                  >
+                    <Plus :size="12" /> 创建任务
+                  </button>
+                </div>
+              </div>
+            </div>
+          </template>
+
           <!-- 模型 -->
           <template v-else-if="active === 'model'">
             <h2 class="mb-4 text-[14px] font-semibold" style="color: var(--muted)">模型</h2>
@@ -721,7 +915,7 @@ async function save() {
               </div>
               <div class="flex items-center justify-between text-[12px]">
                 <span style="color: var(--muted)">版本</span>
-                <span>v3.1.0 · Rust / Tauri v2</span>
+                <span>v3.2.0 · Rust / Tauri v2</span>
               </div>
             </div>
           </template>

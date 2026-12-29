@@ -10,6 +10,8 @@ import type {
   DonePayload,
   PasteAttachment,
   ReasoningPayload,
+  ScheduleData,
+  ScheduleFiredPayload,
   ToolRequestPayload,
   ToolResultPayload,
   UiChatMessage,
@@ -26,6 +28,12 @@ export const api = {
   pickDirectory: () => invoke<string | null>('pick_directory'),
   prepareWorkspaceDir: (dir: string | null) =>
     invoke<string>('prepare_workspace_dir', { dir }),
+  scheduleList: () => invoke<ScheduleData>('schedule_list'),
+  scheduleCreate: (patch: Record<string, unknown>) =>
+    invoke<ScheduleData>('schedule_create', { patch }),
+  scheduleToggle: (id: string, enabled?: boolean) =>
+    invoke<ScheduleData>('schedule_toggle', { id, enabled }),
+  scheduleDelete: (id: string) => invoke<ScheduleData>('schedule_delete', { id }),
   enhancePrompt: (text: string) => invoke<string>('enhance_prompt', { text }),
   openExternal: (url: string) => invoke<void>('open_external', { url }),
   todoList: () => invoke<TodoState>('todo_list'),
@@ -121,4 +129,12 @@ export function onTodoUpdated(fn: (p: TodoState) => void) {
 
 export function onAgentStatus(fn: (p: AgentStatusPayload) => void) {
   return listen<AgentStatusPayload>('agent-status', (e) => fn(e.payload))
+}
+
+export function onScheduleFired(fn: (p: ScheduleFiredPayload) => void) {
+  return listen<ScheduleFiredPayload>('schedule-fired', (e) => fn(e.payload))
+}
+
+export function onScheduleUpdated(fn: (p: ScheduleData) => void) {
+  return listen<ScheduleData>('schedule-updated', (e) => fn(e.payload))
 }

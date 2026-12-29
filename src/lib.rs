@@ -68,9 +68,10 @@ pub fn run() -> Result<(), String> {
                     crate::core::logger::error("未找到桌面宠物窗口");
                 }
             }
-            if let Err(e) = platform::tray::SystemBridge::spawn(cfg, handle, hotkey_slot) {
+            if let Err(e) = platform::tray::SystemBridge::spawn(cfg, handle.clone(), hotkey_slot) {
                 crate::core::logger::error(e);
             }
+            platform::scheduler::spawn(handle);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -80,6 +81,10 @@ pub fn run() -> Result<(), String> {
             commands::set_pet_visible,
             commands::pick_directory,
             commands::prepare_workspace_dir,
+            commands::schedule_list,
+            commands::schedule_create,
+            commands::schedule_toggle,
+            commands::schedule_delete,
             commands::open_external,
             commands::enhance_prompt,
             commands::todo_list,

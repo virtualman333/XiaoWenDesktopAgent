@@ -168,6 +168,29 @@ pub fn tools_schema() -> Value {
       {
         "type": "function",
         "function": {
+          "name": "schedule_task",
+          "description": "编排本机定时任务：创建一次性、每日、每周或间隔任务，到点后自动把指令交给 Agent 执行；也支持列出、启停与取消任务。",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "action": { "type": "string", "enum": ["create", "list", "toggle", "cancel"] },
+              "title": { "type": "string", "description": "任务标题" },
+              "prompt": { "type": "string", "description": "到点交给 Agent 执行的完整指令" },
+              "kind": { "type": "string", "enum": ["once", "daily", "weekly", "interval"] },
+              "date": { "type": "string", "description": "一次性任务日期 YYYY-MM-DD（本地时间）" },
+              "time": { "type": "string", "description": "本地时间 HH:MM" },
+              "weekdays": { "type": "array", "items": { "type": "integer" }, "description": "每周任务的星期，1=周一 .. 7=周日" },
+              "interval_min": { "type": "integer", "description": "间隔分钟数，1..10080" },
+              "id": { "type": "string", "description": "toggle 或 cancel 的目标任务 id" },
+              "enabled": { "type": "boolean", "description": "toggle 的目标状态，省略则取反" }
+            },
+            "required": ["action"]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
           "name": "goal_update",
           "description": "在目标模式下读取或结束当前持久目标：只有收集到目标全部达成的证据后才调用 complete；同一阻塞条件连续 3 轮才可调用 blocked。",
           "parameters": {
@@ -207,7 +230,7 @@ pub fn is_high_risk_command(command: &str) -> bool {
 pub fn classify_risk(name: &str, args: &Value) -> Risk {
     match name {
         "get_system_info" | "list_dir" | "read_file" | "search_files" | "screenshot"
-        | "todo_write" | "todo_read" | "goal_update" => Risk::Low,
+        | "todo_write" | "todo_read" | "goal_update" | "schedule_task" => Risk::Low,
         "write_file" | "edit_file" => Risk::Medium,
         "exec_command" => {
             let cmd = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
@@ -246,6 +269,11 @@ pub fn summarize(name: &str, args: &Value) -> String {
             .and_then(|v| v.as_str())
             .unwrap_or("status")
             .to_string(),
+        "schedule_task" => args
+            .get("action")
+            .and_then(|v| v.as_str())
+            .unwrap_or("list")
+            .to_string(),
         _ => String::new(),
     }
 }
@@ -280,6 +308,7 @@ pub async fn execute_tool_with_dirs(
             let state = crate::core::todo::load();
             Ok(serde_json::to_string_pretty(&state).unwrap_or_default())
         }
+        "schedule_task" => crate::core::schedule::apply_action(args),
         "goal_update" => {
             let mut goal = crate::core::goal::load();
             let action = str_arg(args, "action")?;
@@ -671,6 +700,7 @@ mod tests {
         assert_eq!(classify_risk("write_file", &json!({"path":"a"})), Risk::Medium);
         assert_eq!(classify_risk("edit_file", &json!({"path":"a"})), Risk::Medium);
         assert_eq!(classify_risk("goal_update", &json!({"action":"complete"})), Risk::Low);
+        assert_eq!(classify_risk("schedule_task", &json!({"action":"create"})), Risk::Low);
     }
 
     #[test]
@@ -793,7 +823,7 @@ mod tests {
     #[test]
     fn tools_schema_contains_core_tools() {
         let s = tools_schema().to_string();
-        for name in ["exec_command", "read_file", "write_file", "edit_file", "list_dir", "search_files", "get_system_info", "screenshot", "goal_update"] {
+        for name in ["exec_command", "read_file", "write_file", "edit_file", "list_dir", "search_files", "get_system_info", "screenshot", "goal_update", "schedule_task"] {
             assert!(s.contains(name), "missing tool {name}");
         }
     }

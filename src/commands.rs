@@ -337,6 +337,39 @@ fn now_millis() -> u128 {
         .unwrap_or(0)
 }
 
+// ---- 定时任务 ----
+#[tauri::command]
+pub fn schedule_list() -> crate::core::schedule::ScheduleData {
+    crate::core::schedule::load()
+}
+
+#[tauri::command]
+pub fn schedule_create(patch: Value) -> Result<crate::core::schedule::ScheduleData, String> {
+    let mut args = patch;
+    args["action"] = Value::String("create".into());
+    crate::core::schedule::apply_action(&args)?;
+    Ok(crate::core::schedule::load())
+}
+
+#[tauri::command]
+pub fn schedule_toggle(
+    id: String,
+    enabled: Option<bool>,
+) -> Result<crate::core::schedule::ScheduleData, String> {
+    let mut args = json!({ "action": "toggle", "id": id });
+    if let Some(v) = enabled {
+        args["enabled"] = Value::Bool(v);
+    }
+    crate::core::schedule::apply_action(&args)?;
+    Ok(crate::core::schedule::load())
+}
+
+#[tauri::command]
+pub fn schedule_delete(id: String) -> Result<crate::core::schedule::ScheduleData, String> {
+    crate::core::schedule::apply_action(&json!({ "action": "cancel", "id": id }))?;
+    Ok(crate::core::schedule::load())
+}
+
 #[tauri::command]
 pub fn open_external(app: AppHandle, url: String) -> Result<(), String> {
     if !url.starts_with("http://") && !url.starts_with("https://") {

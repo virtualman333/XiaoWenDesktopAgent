@@ -5,5 +5,6 @@ pub mod llm;
 pub mod logger;
 pub mod memory;
 pub mod prompt;
+pub mod schedule;
 pub mod todo;
 pub mod tools;

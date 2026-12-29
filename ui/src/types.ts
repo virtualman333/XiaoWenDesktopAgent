@@ -126,6 +126,32 @@ export interface AgentStatusPayload {
   text: string
 }
 
+export interface ScheduleItem {
+  id: string
+  title: string
+  prompt: string
+  kind: 'once' | 'daily' | 'weekly' | 'interval'
+  date?: string | null
+  time?: string | null
+  weekdays: number[]
+  intervalMin?: number | null
+  enabled: boolean
+  createdAt: number
+  lastFired?: string | null
+  lastFiredEpoch?: number | null
+  fireCount: number
+}
+
+export interface ScheduleData {
+  items: ScheduleItem[]
+}
+
+export interface ScheduleFiredPayload {
+  id: string
+  title: string
+  prompt: string
+}
+
 export interface MemoryItem {
   id: string
   kind: string
