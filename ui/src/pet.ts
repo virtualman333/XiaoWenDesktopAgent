@@ -80,7 +80,7 @@ menu.addEventListener('click', async (e) => {
     const next = cfg.petOpacity >= 1 ? 0.75 : cfg.petOpacity >= 0.75 ? 0.5 : 1
     await savePatch({ petOpacity: next })
   } else if (act === 'hide') {
-    await savePatch({ petEnabled: false })
+    await api.setPetVisible(false, true)
     await getCurrentWindow().hide()
   }
 })

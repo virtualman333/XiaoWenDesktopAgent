@@ -1,6 +1,6 @@
 [package]
 name = "xiaowen-rust"
-version = "2.9.3"
+version = "2.9.4"
 edition = "2024"
 description = "小问助手 - Tauri v2 桌面 AI 智能体（Windows only）"
 

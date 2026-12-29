@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { listen } from '@tauri-apps/api/event'
 import Sidebar from './components/Sidebar.vue'
 import Conversation from './components/Conversation.vue'
@@ -413,34 +412,24 @@ async function selectModel(m: string) {
 
 // ---- 桌面宠物 ----
 async function syncPetWindow() {
-  const enabled = config.value.petEnabled !== false
-  // 宠物窗口可能稍晚注册，重试几次兜底
-  let pet = await WebviewWindow.getByLabel('pet')
-  for (let i = 0; !pet && i < 5; i++) {
-    await new Promise((r) => setTimeout(r, 300))
-    pet = await WebviewWindow.getByLabel('pet')
+  try {
+    const boot = await api.setPetVisible(config.value.petEnabled !== false, false)
+    config.value = boot.config
+  } catch {
+    // 原生层兜底由 Rust setup 完成
   }
-  if (!pet) return
-  if (enabled) await pet.show()
-  else await pet.hide()
 }
 
 async function togglePet() {
-  const pet = await WebviewWindow.getByLabel('pet')
-  if (!pet) return
-  const visible = await pet.isVisible()
-  if (visible) await pet.hide()
-  else {
-    await pet.show()
-    await pet.setFocus()
-  }
+  const visible = config.value.petEnabled !== false
+  const next = !visible
   try {
-    const boot = await api.setConfig({ petEnabled: !visible })
+    const boot = await api.setPetVisible(next, true)
     config.value = boot.config
-  } catch {
-    // 忽略配置写盘失败，不影响显隐
+    status.value = next ? '桌面宠物已显示（Ctrl+Alt+P 召唤）' : '桌面宠物已隐藏'
+  } catch (e) {
+    status.value = String(e)
   }
-  status.value = visible ? '桌面宠物已隐藏' : '桌面宠物已显示（Ctrl+Alt+P 召唤）'
 }
 
 async function onOpenLink(url: string) {

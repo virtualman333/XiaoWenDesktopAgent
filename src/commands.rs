@@ -213,6 +213,35 @@ fn memory_max_items(cfg: &Value) -> usize {
         .clamp(10, 1000) as usize
 }
 
+/// 原生层控制宠物窗口显隐并可选持久化，避免前端 getByLabel 的启动/跨窗口竞态。
+#[tauri::command]
+pub fn set_pet_visible(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    visible: bool,
+    persist: bool,
+) -> Result<Bootstrap, String> {
+    if let Some(pet) = app.get_webview_window("pet") {
+        if visible {
+            pet.show().map_err(|e| e.to_string())?;
+        } else {
+            pet.hide().map_err(|e| e.to_string())?;
+        }
+    }
+    if persist {
+        let _write = state.cfg_write.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cfg = state.cfg.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        cfg["petEnabled"] = Value::Bool(visible);
+        state
+            .store
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .save(&cfg)?;
+        *state.cfg.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
+    }
+    Ok(state.bootstrap())
+}
+
 #[tauri::command]
 pub fn pet_loaded(app: AppHandle) {
     let url = app

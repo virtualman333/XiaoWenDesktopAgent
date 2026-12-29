@@ -77,6 +77,7 @@ pub fn run() -> Result<(), String> {
             commands::bootstrap,
             commands::get_config_dir,
             commands::pet_loaded,
+            commands::set_pet_visible,
             commands::pick_directory,
             commands::open_external,
             commands::enhance_prompt,
