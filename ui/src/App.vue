@@ -15,6 +15,7 @@ import {
   onSystemEvent,
   onTodoUpdated,
   onAgentStatus,
+  onAgentNote,
   onScheduleFired,
   onScheduleUpdated,
   onWakeSignal,
@@ -355,6 +356,14 @@ onMounted(async () => {
     }),
     onTodoUpdated((p) => {
       todoState.value = p
+    }),
+    onAgentNote((p) => {
+      const flat = p.text.replace(/\s+/g, ' ').trim()
+      appendProcess(p.taskId, {
+        kind: 'thinking',
+        text: flat.slice(0, 80) || '继续推进',
+        detail: flat.length > 80 ? flat : undefined,
+      })
     }),
     onAgentStatus((p) => {
       status.value = p.text

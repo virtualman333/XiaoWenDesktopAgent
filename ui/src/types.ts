@@ -146,6 +146,12 @@ export interface AgentStatusPayload {
   text: string
 }
 
+export interface AgentNotePayload {
+  sessionId: string
+  taskId: string
+  text: string
+}
+
 export interface ScheduleItem {
   id: string
   title: string

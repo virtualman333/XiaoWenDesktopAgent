@@ -56,6 +56,7 @@ const ACTION_ICONS: Record<StepAction, typeof Terminal> = {
 }
 
 function stepIcon(s: ProcessStep) {
+  if (s.kind === 'thinking') return Brain
   if (s.kind === 'done') return CircleCheck
   if (s.ok === false) return CircleX
   if (s.action && ACTION_ICONS[s.action]) return ACTION_ICONS[s.action]

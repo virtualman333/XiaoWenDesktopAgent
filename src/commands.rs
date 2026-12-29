@@ -115,6 +115,15 @@ pub struct ReasoningPayload {
     pub chars: usize,
 }
 
+/// 工具轮次伴随的过程文本：只进过程面板，不进助手正文，也不写回模型历史。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentNotePayload {
+    pub session_id: String,
+    pub task_id: String,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DonePayload {
@@ -937,10 +946,8 @@ where
             let mut turn_cb = ChatCallbacks {
                 on_delta: {
                     let flag = Arc::clone(&emitted);
-                    let inner = &mut callbacks.on_delta;
-                    move |d: &str| {
+                    move |_: &str| {
                         flag.store(true, Ordering::Relaxed);
-                        inner(d);
                     }
                 },
                 on_reasoning: &mut callbacks.on_reasoning,
@@ -994,6 +1001,7 @@ where
         if calls.is_empty() {
             // 目标模式：目标仍 active 时绝不提前交付；由下一轮 <goal_round> 续行，直到 complete/blocked 或轮次上限
             if goal_mode && !goal_terminal && crate::core::goal::load().is_active() {
+                emit_agent_note(app, sid, tid, &text);
                 if text.trim().is_empty() {
                     goal_stall += 1;
                     if goal_stall >= 6 {
@@ -1033,6 +1041,7 @@ where
                     COMPLETION_RETRY_MAX,
                 ) {
                     completion_retries += 1;
+                    emit_agent_note(app, sid, tid, &text);
                     if decision.advance {
                         advance_todos(app);
                     } else {
@@ -1059,10 +1068,7 @@ where
                         ),
                         None => "清单已全部完成，请基于已执行的工具结果给出最终答复。".into(),
                     };
-                    messages.push(json!({
-                        "role": "assistant",
-                        "content": if text.is_empty() { Value::Null } else { json!(text) }
-                    }));
+                    messages.push(json!({ "role": "assistant", "content": Value::Null }));
                     messages.push(json!({ "role": "user", "content": followup }));
                     continue;
                 }
@@ -1076,19 +1082,23 @@ where
                 } else {
                     format!("{}{}", text.trim_end(), notice)
                 };
+                (callbacks.on_delta)(&body);
                 return (true, body);
             }
             if text.trim().is_empty() {
                 return (false, "模型返回了空响应，请重试或切换模型".into());
             }
+            // 只有最终答复轮才进入助手正文；工具轮与续跑轮正文只进过程面板
+            (callbacks.on_delta)(&text);
             complete_todos(app);
             return (true, text);
         }
         let mut turn_tool_ok = false;
+        emit_agent_note(app, sid, tid, &text);
 
         messages.push(json!({
             "role": "assistant",
-            "content": if text.is_empty() { Value::Null } else { json!(text) },
+            "content": Value::Null,
             "tool_calls": calls.iter().map(|c| json!({
                 "id": c.id,
                 "type": "function",
@@ -1254,6 +1264,28 @@ where
             }
         }
         _ => (false, max_turns_exhausted_message().into()),
+    }
+}
+
+/// 工具轮伴随文本进入过程面板的规范化文本。
+fn note_text(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.chars().take(600).collect())
+}
+
+fn emit_agent_note(app: &AppHandle, sid: &str, tid: &str, text: &str) {
+    if let Some(note) = note_text(text) {
+        let _ = app.emit(
+            "agent-note",
+            AgentNotePayload {
+                session_id: sid.to_string(),
+                task_id: tid.to_string(),
+                text: note,
+            },
+        );
     }
 }
 
@@ -1742,6 +1774,14 @@ mod tests {
         assert!(state.items.iter().all(|i| i.status == "completed"));
         assert!(!advance_todo_state(&mut state));
         assert!(next_incomplete_step(&state).is_none());
+    }
+
+    #[test]
+    fn note_text_trims_and_caps_process_notes() {
+        assert_eq!(note_text("   \n  "), None);
+        assert_eq!(note_text("  继续推进  "), Some("继续推进".into()));
+        let long = "继".repeat(1000);
+        assert_eq!(note_text(&long).unwrap().chars().count(), 600);
     }
 
     #[test]

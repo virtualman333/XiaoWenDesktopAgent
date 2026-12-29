@@ -6,6 +6,7 @@ import type {
   MemoryData,
   TodoState,
   AgentStatusPayload,
+  AgentNotePayload,
   DeltaPayload,
   DonePayload,
   PasteAttachment,
@@ -131,6 +132,10 @@ export function onTodoUpdated(fn: (p: TodoState) => void) {
 
 export function onAgentStatus(fn: (p: AgentStatusPayload) => void) {
   return listen<AgentStatusPayload>('agent-status', (e) => fn(e.payload))
+}
+
+export function onAgentNote(fn: (p: AgentNotePayload) => void) {
+  return listen<AgentNotePayload>('agent-note', (e) => fn(e.payload))
 }
 
 export function onScheduleFired(fn: (p: ScheduleFiredPayload) => void) {
