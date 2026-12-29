@@ -10,7 +10,7 @@ use serde_json::Value;
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager};
 use tray_icon::TrayIconEvent;
-use tray_icon::menu::{CheckMenuItem, Menu, MenuItem, MenuEvent};
+use tray_icon::menu::{Menu, MenuItem, MenuEvent};
 use tray_icon::{Icon, TrayIconBuilder};
 
 use std::sync::{Arc, Mutex};
@@ -32,9 +32,15 @@ impl SystemBridge {
 
         // 在独立常驻线程创建并持有非 Send 对象
         std::thread::spawn(move || {
+            // 菜单文案保持静态：Windows 上运行时修改菜单项会重建 HMENU，导致右击失效
             let menu = Menu::new();
-            let i_panel = MenuItem::with_id("panel", "显示面板", true, None);
-            let i_pet = CheckMenuItem::with_id("pet", "桌面宠物", true, pet_enabled, None);
+            let i_panel = MenuItem::with_id("panel", "显示 / 隐藏面板", true, None);
+            let i_pet = MenuItem::with_id(
+                "pet",
+                if pet_enabled { "隐藏桌面宠物" } else { "显示桌面宠物" },
+                true,
+                None,
+            );
             let i_voice = MenuItem::with_id("voice", format!("语音问答 ({hotkey_spec})"), true, None);
             let i_update = MenuItem::with_id("update", "检查更新", true, None);
             let i_settings = MenuItem::with_id("settings", "设置", true, None);
@@ -53,11 +59,10 @@ impl SystemBridge {
                     return;
                 }
             };
+            // 不绑定 with_menu，由右键事件显式 show_menu，避免 Shell 自带菜单与动态菜单冲突
             let tray = match TrayIconBuilder::new()
-                .with_menu(Box::new(menu))
                 .with_icon(icon)
                 .with_tooltip("小问助手")
-                .with_menu_on_left_click(false)
                 .build()
             {
                 Ok(t) => t,
@@ -93,14 +98,12 @@ impl SystemBridge {
             let pet_id = pet_hotkey.id();
             let has_hotkey = manager.is_some();
             loop {
-                let mut refresh_panel = false;
                 if let Ok(ev) = MenuEvent::receiver().recv_timeout(std::time::Duration::from_millis(20)) {
+                    crate::core::logger::info(format!("托盘菜单点击：{}", ev.id.as_ref()));
                     match ev.id.as_ref() {
                         "panel" => toggle_window(&app),
                         "pet" => {
                             let _ = app.emit("system-event", "toggle-pet");
-                            let checked = i_pet.is_checked();
-                            i_pet.set_checked(!checked);
                         }
                         "voice" => {
                             show_window(&app);
@@ -120,17 +123,23 @@ impl SystemBridge {
                         }
                         _ => {}
                     }
-                    refresh_panel = true;
                 }
                 while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
-                    if let TrayIconEvent::Click {
-                        button: tray_icon::MouseButton::Left,
-                        button_state: tray_icon::MouseButtonState::Up,
-                        ..
-                    } = ev
-                    {
-                        toggle_window(&app);
-                        refresh_panel = true;
+                    match ev {
+                        TrayIconEvent::Click {
+                            button: tray_icon::MouseButton::Left,
+                            button_state: tray_icon::MouseButtonState::Up,
+                            ..
+                        } => toggle_window(&app),
+                        TrayIconEvent::Click {
+                            button: tray_icon::MouseButton::Right,
+                            button_state: tray_icon::MouseButtonState::Up,
+                            ..
+                        } => {
+                            tray.show_menu();
+                            crate::core::logger::info("托盘右键菜单已触发");
+                        }
+                        _ => {}
                     }
                 }
                 if has_hotkey {
@@ -143,22 +152,12 @@ impl SystemBridge {
                         }
                     }
                 }
-                if refresh_panel {
-                    let label = if window_visible(&app) { "隐藏面板" } else { "显示面板" };
-                    i_panel.set_text(label);
-                }
             }
             let _keep = (tray, manager, hotkey, pet_hotkey, i_panel, i_pet, i_voice, i_update, i_settings, i_quit);
         });
 
         Ok(Self { hotkey_error: None })
     }
-}
-
-fn window_visible(app: &AppHandle) -> bool {
-    app.get_webview_window("main")
-        .and_then(|w| w.is_visible().ok())
-        .unwrap_or(false)
 }
 
 fn toggle_window(app: &AppHandle) {
@@ -180,14 +179,23 @@ fn show_window(app: &AppHandle) {
     }
 }
 
+/// 内嵌多尺寸 ICO：安装版目录无 assets/ 时也能显示完整 LOGO
+const EMBEDDED_ICO: &[u8] = include_bytes!("../../assets/icon.ico");
+
 fn load_tray_icon() -> Result<Icon, String> {
-    let candidates = candidate_icon_paths();
-    for p in candidates {
+    for p in candidate_icon_paths() {
         if p.is_file()
             && let Ok(icon) = Icon::from_path(&p, None)
         {
             return Ok(icon);
         }
+    }
+    let tmp = std::env::temp_dir().join(format!("xiaowen-tray-{}.ico", std::process::id()));
+    if std::fs::write(&tmp, EMBEDDED_ICO).is_ok()
+        && let Ok(icon) = Icon::from_path(&tmp, None)
+    {
+        let _ = std::fs::remove_file(&tmp);
+        return Ok(icon);
     }
     // 兜底：16x16 紫色圆点（品牌色 #7166F0），保证托盘永远有图标
     let mut rgba = Vec::with_capacity(16 * 16 * 4);
@@ -211,12 +219,14 @@ fn candidate_icon_paths() -> Vec<PathBuf> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
+        // 优先多尺寸 ICO：Windows 托盘按 DPI 自动挑 16/24/32，比单张 PNG 清晰
+        list.push(dir.join("assets").join("icon.ico"));
+        list.push(dir.join("icon.ico"));
         list.push(dir.join("assets").join("tray.png"));
-        list.push(dir.join("tray.png"));
     }
     if let Ok(cwd) = std::env::current_dir() {
+        list.push(cwd.join("assets").join("icon.ico"));
         list.push(cwd.join("assets").join("tray.png"));
-        list.push(cwd.join("dist").join("assets").join("tray.png"));
     }
     list
 }
