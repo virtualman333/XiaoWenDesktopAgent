@@ -179,46 +179,52 @@ watch(
           />
         </div>
 
-        <div class="sticky bottom-0 mt-auto pt-2 pb-4" style="background: var(--bg)">
-          <TodoPanel
-            :state="todoState"
-            @toggle="emit('todoToggle', $event)"
-            @clear="emit('todoClear')"
-          />
-          <ToolApprovalCard
-            :requests="toolRequests"
-            @approve="(req, ok) => emit('approveTool', req, ok)"
-          />
-          <QueuePanel
-            :queue="queue"
-            :active-task="activeTask"
-            @remove="emit('removeQueueTask', $event)"
-            @move="(id, delta) => emit('moveQueueTask', id, delta)"
-            @promote-interrupt="emit('promoteInterrupt', $event)"
-            @clear="emit('clearQueue')"
-          />
-          <Composer
-            :model="model"
-            :models="models"
-            :mode="mode"
-            :full-access="fullAccess"
-            :goal-active="goalActive"
-            :streaming="streaming"
-            :has-queue="queue.length > 0 || streaming"
-            :pending="pending"
-            :status="status"
-            @send="emit('send', $event)"
-            @interrupt="emit('interrupt', $event)"
-            @stop="emit('stop')"
-            @select-model="emit('selectModel', $event)"
-            @select-mode="emit('selectMode', $event)"
-            @toggle-full-access="emit('toggleFullAccess')"
-            @clear-goal="emit('clearGoal')"
-            @add-attachments="emit('addAttachments', $event)"
-            @remove-attachment="emit('removeAttachment', $event)"
-            @hint="emit('hint', $event)"
-          />
-        </div>
+      </div>
+    </div>
+
+    <div
+      class="relative z-20 shrink-0 px-6 pt-2 pb-4"
+      style="background: var(--bg)"
+    >
+      <div class="mx-auto flex w-full max-w-[760px] flex-col">
+        <TodoPanel
+          :state="todoState"
+          @toggle="emit('todoToggle', $event)"
+          @clear="emit('todoClear')"
+        />
+        <ToolApprovalCard
+          :requests="toolRequests"
+          @approve="(req, ok) => emit('approveTool', req, ok)"
+        />
+        <QueuePanel
+          :queue="queue"
+          :active-task="activeTask"
+          @remove="emit('removeQueueTask', $event)"
+          @move="(id, delta) => emit('moveQueueTask', id, delta)"
+          @promote-interrupt="emit('promoteInterrupt', $event)"
+          @clear="emit('clearQueue')"
+        />
+        <Composer
+          :model="model"
+          :models="models"
+          :mode="mode"
+          :full-access="fullAccess"
+          :goal-active="goalActive"
+          :streaming="streaming"
+          :has-queue="queue.length > 0 || streaming"
+          :pending="pending"
+          :status="status"
+          @send="emit('send', $event)"
+          @interrupt="emit('interrupt', $event)"
+          @stop="emit('stop')"
+          @select-model="emit('selectModel', $event)"
+          @select-mode="emit('selectMode', $event)"
+          @toggle-full-access="emit('toggleFullAccess')"
+          @clear-goal="emit('clearGoal')"
+          @add-attachments="emit('addAttachments', $event)"
+          @remove-attachment="emit('removeAttachment', $event)"
+          @hint="emit('hint', $event)"
+        />
       </div>
     </div>
   </main>

@@ -72,7 +72,7 @@ function iconColor(s: ProcessStep): string {
 }
 
 function stepLabel(s: ProcessStep): string {
-  return s.label ?? (s.kind === 'done' ? '完成' : s.text)
+  return s.label || (s.kind === 'done' ? '完成' : s.text) || '执行工具'
 }
 
 function stepKey(s: ProcessStep, idx: number): string {
