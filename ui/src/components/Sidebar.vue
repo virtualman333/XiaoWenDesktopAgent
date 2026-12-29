@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
+import { api } from '../api'
 import {
   Check,
   ChevronDown,
@@ -27,7 +28,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   switchWorkspace: [id: string]
-  createWorkspace: [name: string]
+  createWorkspace: [payload: { name: string; dir: string }]
   renameWorkspace: [id: string, name: string]
   deleteWorkspace: [id: string]
   newSession: []
@@ -39,21 +40,29 @@ const emit = defineEmits<{
 }>()
 
 const open = ref(false)
-const editing = ref<{ id?: string; value: string } | null>(null)
+const editing = ref<{ id?: string; value: string; dir: string } | null>(null)
+const dirInput = ref<HTMLInputElement | null>(null)
+const activeWorkspace = computed(() => props.workspaces.find((w) => w.id === props.activeWorkspaceId))
 
 function startCreate() {
-  editing.value = { value: '' }
+  editing.value = { value: '', dir: '' }
 }
 
 function startRename(ws: Workspace) {
-  editing.value = { id: ws.id, value: ws.name }
+  editing.value = { id: ws.id, value: ws.name, dir: '' }
+}
+
+async function chooseDir() {
+  if (!editing.value) return
+  const picked = await api.pickDirectory().catch(() => null)
+  if (picked) editing.value.dir = picked
 }
 
 function commitEdit() {
   const e = editing.value
   if (!e) return
   if (e.id) emit('renameWorkspace', e.id, e.value)
-  else emit('createWorkspace', e.value)
+  else emit('createWorkspace', { name: e.value, dir: e.dir })
   editing.value = null
   open.value = false
 }
@@ -150,22 +159,58 @@ function commitEdit() {
           </template>
         </div>
 
-        <div v-if="editing && !editing.id" class="flex items-center gap-1 px-1.5 py-1">
+        <div
+          v-if="editing && !editing.id"
+          class="rounded-lg border p-2"
+          style="background: var(--bg); border-color: var(--border)"
+        >
           <input
             v-model="editing.value"
             placeholder="空间名称"
-            class="min-w-0 flex-1 rounded border px-1.5 py-0.5 text-[12px] outline-none"
-            style="background: var(--bg); border-color: var(--brand)"
+            class="w-full rounded border px-1.5 py-1 text-[12px] outline-none"
+            style="background: var(--surface); border-color: var(--brand)"
             autofocus
-            @keydown.enter.prevent="commitEdit"
+            @keydown.enter.prevent="dirInput?.focus()"
             @keydown.esc.prevent="editing = null"
           />
-          <button class="p-0.5" style="color: var(--brand)" @click="commitEdit">
-            <Check :size="12" />
-          </button>
-          <button class="p-0.5" style="color: var(--muted)" @click="editing = null">
-            <X :size="12" />
-          </button>
+          <div class="mt-1.5 flex items-center gap-1">
+            <input
+              ref="dirInput"
+              v-model="editing.dir"
+              placeholder="工作目录（可选）"
+              class="min-w-0 flex-1 rounded border px-1.5 py-1 text-[11px] outline-none"
+              style="background: var(--surface); border-color: var(--border)"
+              @keydown.enter.prevent="commitEdit"
+              @keydown.esc.prevent="editing = null"
+            />
+            <button
+              class="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded border hover:bg-[var(--hover)]"
+              style="border-color: var(--border); color: var(--brand)"
+              title="选择工作目录"
+              @click="chooseDir"
+            >
+              <Folder :size="12" />
+            </button>
+          </div>
+          <div class="mt-1 text-[10px]" style="color: var(--muted)">
+            留空将在用户目录下按时间戳自动创建工作目录
+          </div>
+          <div class="mt-1.5 flex justify-end gap-1.5">
+            <button
+              class="flex h-6 items-center gap-1 rounded px-2 text-[11px] hover:bg-[var(--hover)]"
+              style="color: var(--muted)"
+              @click="editing = null"
+            >
+              <X :size="11" /> 取消
+            </button>
+            <button
+              class="flex h-6 items-center gap-1 rounded px-2 text-[11px] font-medium text-white"
+              style="background: var(--brand)"
+              @click="commitEdit"
+            >
+              <Check :size="11" /> 创建
+            </button>
+          </div>
         </div>
         <button
           v-else
@@ -176,6 +221,17 @@ function commitEdit() {
           <Plus :size="12" /> 新建工作空间
         </button>
       </div>
+    </div>
+
+    <div
+      v-if="activeWorkspace?.dirs.length"
+      class="flex items-center gap-1.5 px-4 pb-2 text-[11px]"
+      style="color: var(--muted)"
+    >
+      <Folder :size="11" class="shrink-0" />
+      <span class="min-w-0 flex-1 truncate" :title="activeWorkspace?.dirs.join('；')">
+        这个空间的工作目录：{{ activeWorkspace?.dirs[0] }}<template v-if="(activeWorkspace?.dirs.length ?? 0) > 1"> 等 {{ activeWorkspace?.dirs.length }} 个</template>
+      </span>
     </div>
 
     <div class="px-3 pb-3">
@@ -231,7 +287,7 @@ function commitEdit() {
     </div>
 
     <div class="flex items-center justify-between px-4 pb-3 pt-2">
-      <span class="text-[11px]" style="color: var(--muted)">v3.0.8 · Rust</span>
+      <span class="text-[11px]" style="color: var(--muted)">v3.0.9 · Rust</span>
       <div class="flex items-center gap-2">
         <button
           class="flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-[var(--hover)]"

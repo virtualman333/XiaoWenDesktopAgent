@@ -383,17 +383,22 @@ function switchWorkspace(id: string) {
   status.value = `已切换到「${workspaces.value.find((w) => w.id === id)?.name}」`
 }
 
-function createWorkspace(name: string) {
-  const trimmed = name.trim()
+async function createWorkspace(payload: { name: string; dir: string }) {
+  const trimmed = payload.name.trim()
   if (!trimmed) return
-  const ws: Workspace = { id: uid(), name: trimmed, dirs: [] }
+  const dir = await api.prepareWorkspaceDir(payload.dir.trim() || null).catch((e) => {
+    status.value = String(e)
+    return ''
+  })
+  if (!dir) return
+  const ws: Workspace = { id: uid(), name: trimmed, dirs: [dir] }
   workspaces.value.push(ws)
   activeWorkspaceId.value = ws.id
   const s = makeSession(ws.id)
   allSessions.value.push(s)
   activeId.value = s.id
   pending.value = []
-  status.value = `已创建工作空间「${trimmed}」`
+  status.value = `已创建工作空间「${trimmed}」，工作目录：${dir}`
   persistSoon()
 }
 

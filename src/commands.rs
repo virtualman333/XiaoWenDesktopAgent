@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -300,6 +301,40 @@ pub fn pick_directory() -> Option<String> {
         .set_title("选择要绑定的工作目录")
         .pick_folder()
         .map(|p| p.to_string_lossy().into_owned())
+}
+
+/// 新建工作空间时准备目录：指定路径则确保存在，留空则在用户主目录下按时间戳创建。
+#[tauri::command]
+pub fn prepare_workspace_dir(dir: Option<String>) -> Result<String, String> {
+    let home = config::home_dir().ok_or("无法获取用户主目录")?;
+    let target = match dir.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let p = Path::new(&raw);
+            if p.is_absolute() { p.to_path_buf() } else { home.join(p) }
+        }
+        None => default_workspace_dir(&home, now_millis(), |p| p.exists()),
+    };
+    std::fs::create_dir_all(&target).map_err(|e| format!("创建工作目录失败：{e}"))?;
+    Ok(target.to_string_lossy().into_owned())
+}
+
+/// 用户主目录下按时间戳生成不冲突的工作目录路径。
+fn default_workspace_dir(home: &Path, stamp: u128, exists: impl Fn(&Path) -> bool) -> PathBuf {
+    let mut path = home.join(format!("小问工作空间-{stamp}"));
+    for i in 1..20 {
+        if !exists(&path) {
+            return path;
+        }
+        path = home.join(format!("小问工作空间-{stamp}-{i}"));
+    }
+    home.join(format!("小问工作空间-{stamp}-{}-{}", std::process::id(), stamp))
+}
+
+fn now_millis() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
 }
 
 #[tauri::command]
@@ -1498,5 +1533,14 @@ mod tests {
         let mut empty = vec![json!({ "role": "tool", "tool_call_id": "c1", "content": "out-1" })];
         attach_todo_snapshot(&mut empty, &TodoState::default());
         assert_eq!(empty[0]["content"], "out-1");
+    }
+
+    #[test]
+    fn default_workspace_dir_uses_timestamp_and_avoids_collisions() {
+        let home = PathBuf::from("home");
+        let first = default_workspace_dir(&home, 1798539393123, |_| false);
+        assert_eq!(first, home.join("小问工作空间-1798539393123"));
+        let second = default_workspace_dir(&home, 1798539393123, |p| p == first);
+        assert_eq!(second, home.join("小问工作空间-1798539393123-1"));
     }
 }

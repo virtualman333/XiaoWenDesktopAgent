@@ -79,6 +79,7 @@ pub fn run() -> Result<(), String> {
             commands::pet_loaded,
             commands::set_pet_visible,
             commands::pick_directory,
+            commands::prepare_workspace_dir,
             commands::open_external,
             commands::enhance_prompt,
             commands::todo_list,

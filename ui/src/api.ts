@@ -24,6 +24,8 @@ export const api = {
   setPetVisible: (visible: boolean, persist: boolean) =>
     invoke<Bootstrap>('set_pet_visible', { visible, persist }),
   pickDirectory: () => invoke<string | null>('pick_directory'),
+  prepareWorkspaceDir: (dir: string | null) =>
+    invoke<string>('prepare_workspace_dir', { dir }),
   enhancePrompt: (text: string) => invoke<string>('enhance_prompt', { text }),
   openExternal: (url: string) => invoke<void>('open_external', { url }),
   todoList: () => invoke<TodoState>('todo_list'),
