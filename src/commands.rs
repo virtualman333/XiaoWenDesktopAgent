@@ -582,21 +582,32 @@ pub async fn send_chat(
     let release_on_error = || {
         cancel_current(&state);
     };
+    let goal_mode = mode == "goal";
     let (base, api_key, model, user_system, agent_on, full_access, max_turns, memory_on, memory_auto, memory_max) = {
         let cfg = state.cfg.lock().unwrap_or_else(|e| e.into_inner());
+        let configured_goal_rounds = cfg
+            .get("goalMaxRounds")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(crate::core::goal::DEFAULT_MAX_GOAL_ROUNDS as i64)
+            .clamp(1, 500) as usize;
+        let max_turns = if goal_mode {
+            configured_goal_rounds
+        } else {
+            cfg.get("orchMaxTasks")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(100)
+                .clamp(1, 200) as usize
+        };
         (
             str_of(&cfg, "apiBaseUrl").to_string(),
             str_of(&cfg, "apiKey").to_string(),
             str_of(&cfg, "model").to_string(),
             str_of(&cfg, "systemPrompt").trim().to_string(),
-            mode == "task"
+            (mode == "task" || goal_mode)
                 && bool_of(&cfg, "agentEnabled", true)
                 && bool_of(&cfg, "agentUseTools", true),
             bool_of(&cfg, "fullAccess", true),
-            cfg.get("orchMaxTasks")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(100)
-                .clamp(1, 200) as usize,
+            max_turns,
             memory_enabled(&cfg),
             bool_of(&cfg, "memoryAutoExtract", true),
             memory_max_items(&cfg),
@@ -630,6 +641,17 @@ pub async fn send_chat(
         .find(|m| m.role == "user")
         .map(|m| m.text.clone())
         .unwrap_or_default();
+    if goal_mode {
+        let mut goal = crate::core::goal::load();
+        if !goal.is_active() {
+            goal = crate::core::goal::GoalState::start(&last_user_text, max_turns);
+            let _ = crate::core::goal::save(&goal);
+        }
+        system_text.push_str(&format!(
+            "\n当前持久目标：{}（第 {}/{} 轮；只有证据充分时调用 goal_update complete，目标完成前不得交付）",
+            goal.objective, goal.rounds, goal.max_rounds
+        ));
+    }
     if memory_on {
         let mut data = memory::load();
         let selected = memory::select_relevant(&mut data, &last_user_text, 8);
@@ -727,6 +749,7 @@ pub async fn send_chat(
                 &mut callbacks,
                 Arc::clone(&cancel),
                 idle,
+                goal_mode,
             )
             .await
         } else {
@@ -791,6 +814,7 @@ async fn run_agent_loop<F, G>(
     callbacks: &mut ChatCallbacks<F, G>,
     cancel: Arc<AtomicBool>,
     idle: Duration,
+    goal_mode: bool,
 ) -> (bool, String)
 where
     F: FnMut(&str) + Send,
@@ -798,6 +822,7 @@ where
 {
     let mut completion_retries = 0usize;
     let mut tool_turns = 0usize;
+    let mut goal_stall = 0usize;
     // 本任务内模型成功写入清单的次数：<=1 视为「只建清单、不维护」，由宿主自动推进
     let mut todo_writes = 0usize;
     for turn in 0..max_turns {
@@ -807,6 +832,31 @@ where
         let folded = compact_messages(&mut messages, CONTEXT_BUDGET_CHARS, CONTEXT_KEEP_RECENT_TOOLS);
         if folded > 0 {
             crate::core::logger::info(format!("上下文超预算，已折叠 {folded} 条早期工具输出"));
+        }
+        // DSH 目标模式：每轮准入一个 <goal_round>（或终局指令），目标完成前不交付
+        let mut goal_terminal = false;
+        let mut goal_tools = tools::tools_schema();
+        if goal_mode {
+            let mut g = crate::core::goal::load();
+            match g.phase.as_str() {
+                "complete" | "blocked" => {
+                    goal_terminal = true;
+                    goal_tools = Value::Null;
+                    messages.push(json!({ "role": "user", "content": goal_wrapup_text(&g) }));
+                }
+                _ => {
+                    // 历史里只保留最新一条 <goal_round>，避免长程目标累积重复指令
+                    messages.retain(|m| {
+                        !(m["role"] == "user"
+                            && m["content"].as_str().is_some_and(|s| s.starts_with("<goal_round>")))
+                    });
+                    let Some(round) = g.admit_round() else {
+                        break;
+                    };
+                    let _ = crate::core::goal::save(&g);
+                    messages.push(json!({ "role": "user", "content": goal_round_text(&g, round) }));
+                }
+            }
         }
         let mut deltas: Vec<ToolCallDelta> = Vec::new();
         let mut attempt = 0usize;
@@ -830,7 +880,7 @@ where
                 api_key,
                 model,
                 &messages,
-                tools::tools_schema(),
+                goal_tools.clone(),
                 &mut turn_cb,
                 &mut |d| deltas.extend(d),
                 Arc::clone(&cancel),
@@ -872,6 +922,35 @@ where
             calls.len()
         ));
         if calls.is_empty() {
+            // 目标模式：目标仍 active 时绝不提前交付；由下一轮 <goal_round> 续行，直到 complete/blocked 或轮次上限
+            if goal_mode && !goal_terminal && crate::core::goal::load().is_active() {
+                if text.trim().is_empty() {
+                    goal_stall += 1;
+                    if goal_stall >= 6 {
+                        let g = crate::core::goal::load();
+                        return (
+                            true,
+                            format!(
+                                "[目标未达成：连续 {} 轮没有工具调用或可验证进展，已停止自动续行；目标「{}」保留为 active，可补充指令后继续。]",
+                                goal_stall, g.objective
+                            ),
+                        );
+                    }
+                    if goal_stall == 3 {
+                        let _ = app.emit(
+                            "agent-status",
+                            AgentStatusPayload {
+                                session_id: sid.to_string(),
+                                task_id: tid.to_string(),
+                                text: "目标仍在进行：请调用工具做具体进展，或仅在证据充分时调用 goal_update complete".into(),
+                            },
+                        );
+                    }
+                } else {
+                    goal_stall = 0;
+                }
+                continue;
+            }
             // 完成判定以清单为准：存在未完成步骤时不得交付为「完成」，宿主自动推进下一步并续跑
             let todo = crate::core::todo::load();
             let unfinished = next_incomplete_step(&todo);
@@ -1047,16 +1126,29 @@ where
         // 模型只建清单不维护时，按「一轮工具 = 推进一步」由宿主推进（完成当前步、开启下一步）
         if turn_tool_ok {
             tool_turns += 1;
+            goal_stall = 0;
+            if goal_mode {
+                let mut g = crate::core::goal::load();
+                g.note_progress();
+                let _ = crate::core::goal::save(&g);
+            }
         }
         // 工具回执只提供清单快照，绝不代替模型把步骤标为 completed：
         // 完成度由模型显式维护，宿主只在最终答复处做「未完成自动推进下一步」判定
         attach_todo_snapshot(&mut messages, &crate::core::todo::load());
     }
     // 轮次耗尽时先做一次不带工具的收尾总结，尽量交付阶段结论而非直接报错
-    messages.push(json!({
-        "role": "user",
-        "content": "已达执行轮次上限，请基于已完成的工具结果给出阶段性结论、已发现的问题与未完成事项，不要调用工具。"
-    }));
+    let goal_exhausted = goal_mode && crate::core::goal::load().is_active();
+    let wrap_prompt = if goal_exhausted {
+        let g = crate::core::goal::load();
+        format!(
+            "<goal_exhausted>\n已自动执行 {} 轮，目标仍未达成：{}\n请基于已证实的工具结果如实报告已完成部分与剩余工作，不要声称目标已完成，也不要调用工具。\n</goal_exhausted>",
+            g.rounds, g.objective
+        )
+    } else {
+        "已达执行轮次上限，请基于已完成的工具结果给出阶段性结论、已发现的问题与未完成事项，不要调用工具。".into()
+    };
+    messages.push(json!({ "role": "user", "content": wrap_prompt }));
     let mut wrap_cb = ChatCallbacks {
         on_delta: &mut callbacks.on_delta,
         on_reasoning: &mut callbacks.on_reasoning,
@@ -1075,7 +1167,9 @@ where
     .await
     {
         Ok(t) if !t.trim().is_empty() => {
-            if let Some((next, count)) = next_incomplete_step(&crate::core::todo::load()) {
+            if goal_exhausted {
+                (true, t)
+            } else if let Some((next, count)) = next_incomplete_step(&crate::core::todo::load()) {
                 let notice = format!(
                     "\n\n[已达轮次上限，任务尚未收尾：清单仍有 {count} 项未完成，下一步为「{}」；请继续追问以推进。]",
                     next.text
@@ -1289,6 +1383,32 @@ fn todo_snapshot_text(todo: &crate::core::todo::TodoState) -> Option<String> {
     Some(s)
 }
 
+/// 每轮准入的目标续行提示（对齐 DSH goal-round-driver 的 <goal_round> 块）。
+fn goal_round_text(goal: &crate::core::goal::GoalState, round: usize) -> String {
+    format!(
+        "<goal_round>\nObjective: {}\nRound: {}/{}\n\n继续在同一会话中推进上述目标。以当前工作区、工具结果与持久状态为准，先核对再动手，做具体且可验证的进展。宣称完成前必须收集整个目标已达成的证据，并调用 goal_update(action=\"complete\")；若仍有工作，保持 active 进入下一轮；同一阻塞连续 3 轮未解才调用 goal_update(action=\"blocked\")。\n</goal_round>",
+        serde_json::to_string(&goal.objective).unwrap_or_else(|_| format!("{:?}", goal.objective)),
+        round,
+        goal.max_rounds
+    )
+}
+
+/// 目标终局指令（对齐 DSH tool-goal 的 <goal_complete> / <goal_blocked> 收尾块）。
+fn goal_wrapup_text(goal: &crate::core::goal::GoalState) -> String {
+    let objective = serde_json::to_string(&goal.objective).unwrap_or_default();
+    if goal.phase == "complete" {
+        format!(
+            "<goal_complete>\nObjective: {objective}\n目标已标记完成，本次自主运行结束。请向用户写最终答复：说明结果、完成内容与验证方式，指明具体产物与下一步；只陈述会话内已证实的事实，不再调用工具。\n</goal_complete>"
+        )
+    } else {
+        let reason = serde_json::to_string(goal.blocked_reason.as_deref().unwrap_or("未知阻塞"))
+            .unwrap_or_default();
+        format!(
+            "<goal_blocked>\nObjective: {objective}\nBlocked: {reason}\n目标已标记阻塞，本次自主运行结束。请向用户说明已完成部分、具体阻塞条件与尝试过的路径，以及继续所需条件；只陈述会话内已证实的事实，不再调用工具。\n</goal_blocked>"
+        )
+    }
+}
+
 fn max_turns_exhausted_message() -> &'static str {
     "已达最大工具轮次，任务未收尾；请继续追问以基于已有结果给出最终结论。"
 }
@@ -1358,10 +1478,10 @@ async fn extract_memory(
 fn mode_system_prompt(mode: &str, user_system: &str) -> String {
     let mut text = if mode == "qa" {
         "当前为问答模式：直接、简洁地回答用户问题，不调用工具，不展开长篇产物，快速响应。".to_string()
-    } else if mode == "plan" {
+    } else if mode == "goal" {
         format!(
-            "当前为计划模式：只输出清晰、可执行的编号分步计划（含目标、关键步骤、需要的工具与验收标准），不要调用工具、不要直接执行。\n\n{}",
-            crate::core::prompt::plan_prompt()
+            "当前为目标模式：定一个目标后持续自主执行，直到目标真正达成才结束；计划与分步编排属于本模式与任务模式的内置能力。\n\n{}",
+            crate::core::prompt::goal_prompt()
         )
     } else {
         format!(
@@ -1391,9 +1511,34 @@ mod tests {
         assert!(task.contains("任务模式"));
         assert!(!task.contains("用中文回答"));
 
-        let plan = mode_system_prompt("plan", "");
-        assert!(plan.contains("计划模式"));
-        assert!(plan.contains("不要调用工具"));
+        let goal = mode_system_prompt("goal", "");
+        assert!(goal.contains("目标模式"));
+        assert!(goal.contains("goal_update"));
+        assert!(!goal.contains("计划模式"));
+    }
+
+    #[test]
+    fn goal_round_and_wrapup_prompts_match_dsh_contract() {
+        let mut g = crate::core::goal::GoalState::start("修好所有失败测试", 256);
+        assert_eq!(g.admit_round(), Some(1));
+        let round = goal_round_text(&g, 1);
+        assert!(round.starts_with("<goal_round>\nObjective: "));
+        assert!(round.contains("Round: 1/256"));
+        assert!(round.contains("goal_update(action=\"complete\")"));
+        assert!(round.contains("连续 3 轮"));
+
+        g.complete();
+        let wrap = goal_wrapup_text(&g);
+        assert!(wrap.starts_with("<goal_complete>\nObjective: "));
+        assert!(wrap.contains("不再调用工具"));
+
+        let mut blocked = crate::core::goal::GoalState::start("迁移", 256);
+        for _ in 0..3 {
+            let _ = blocked.report_blocked("接口持续 429");
+        }
+        let wrap_blocked = goal_wrapup_text(&blocked);
+        assert!(wrap_blocked.starts_with("<goal_blocked>\nObjective: "));
+        assert!(wrap_blocked.contains("接口持续 429"));
     }
 
     #[test]

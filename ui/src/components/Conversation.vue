@@ -51,7 +51,6 @@ const emit = defineEmits<{
   clearQueue: []
   openLink: [url: string]
   feedback: [message: ChatMessageUi, positive: boolean]
-  executePlan: [text: string]
   renameSession: [id: string, title: string]
   todoToggle: [id: string]
   todoClear: []
@@ -174,10 +173,8 @@ watch(
             :message="m"
             :streaming="streaming && m.id === session.messages.at(-1)?.id"
             :queued="queue.some((t) => t.assistantMessageId === m.id)"
-            :plan-mode="mode === 'plan'"
             @open-link="emit('openLink', $event)"
             @feedback="(msg, ok) => emit('feedback', msg, ok)"
-            @execute-plan="emit('executePlan', $event)"
           />
         </div>
 

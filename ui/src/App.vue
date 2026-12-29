@@ -553,12 +553,6 @@ async function onOpenLink(url: string) {
   }
 }
 
-async function executePlan(planText: string) {
-  mode.value = 'task'
-  status.value = '按计划执行中…'
-  enqueue(`请按以下计划逐步执行，并用 todo_write 维护任务清单：\n\n${planText}`, [], false)
-}
-
 async function onTodoToggle(id: string) {
   try {
     todoState.value = await api.todoToggle(id)
@@ -851,7 +845,7 @@ function removeAttachment(idx: number) {
       @interrupt="sendInterrupt"
       @stop="stopChat"
       @select-model="selectModel"
-      @select-mode="mode = $event; status = $event === 'qa' ? '问答模式：快速响应' : $event === 'plan' ? '计划模式：先出方案，再执行' : '任务模式：调用工具，交付产物'"
+      @select-mode="mode = $event; status = $event === 'qa' ? '问答模式：快速响应' : $event === 'goal' ? '目标模式：持续自主执行直到目标达成' : '任务模式：调用工具，交付产物'"
       @toggle-full-access="toggleFullAccess"
       @approve-tool="approveTool"
       @refresh-models="refreshModels()"
@@ -863,7 +857,6 @@ function removeAttachment(idx: number) {
       @clear-queue="clearQueue"
       @open-link="onOpenLink"
       @feedback="onFeedback"
-      @execute-plan="executePlan"
       @rename-session="renameSession"
       @todo-toggle="onTodoToggle"
       @todo-clear="onTodoClear"

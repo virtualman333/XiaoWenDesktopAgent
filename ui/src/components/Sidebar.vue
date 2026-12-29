@@ -379,7 +379,7 @@ function commitSessionRename() {
     </div>
 
     <div class="flex items-center justify-between px-4 pb-3 pt-2">
-      <span class="text-[11px]" style="color: var(--muted)">v3.0.10 · Rust</span>
+      <span class="text-[11px]" style="color: var(--muted)">v3.1.0 · Rust</span>
       <div class="flex items-center gap-2">
         <button
           class="flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-[var(--hover)]"

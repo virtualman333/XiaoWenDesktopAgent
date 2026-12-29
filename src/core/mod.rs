@@ -1,5 +1,6 @@
 pub mod clipboard;
 pub mod config;
+pub mod goal;
 pub mod llm;
 pub mod logger;
 pub mod memory;

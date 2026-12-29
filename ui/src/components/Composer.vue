@@ -7,13 +7,13 @@ import {
   ChevronDown,
   ChevronUp,
   Film,
-  ListChecks,
   MessageCircleQuestion,
   Plus,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   Square,
+  Target,
   X,
   Zap,
 } from '@lucide/vue'
@@ -65,9 +65,13 @@ async function enhanceDraft() {
 
 const MODES: Array<{ id: ChatMode; title: string; desc: string }> = [
   { id: 'task', title: '任务', desc: '调用工具，交付产物' },
-  { id: 'plan', title: '计划', desc: '先出分步方案，再执行' },
+  { id: 'goal', title: '目标', desc: '定一个目标，持续自主执行直到完成' },
   { id: 'qa', title: '问答', desc: '询问答疑，快速响应' },
 ]
+
+function modeIcon(id: ChatMode) {
+  return id === 'task' ? Boxes : id === 'goal' ? Target : MessageCircleQuestion
+}
 
 async function onPaste(e: ClipboardEvent) {
   e.preventDefault()
@@ -175,13 +179,11 @@ watch(
             <button
               class="flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[12px] font-medium transition-colors hover:opacity-85"
               style="background: var(--hover); color: var(--text)"
-              title="切换任务 / 问答模式"
+              title="切换任务 / 目标 / 问答模式"
               @click="modeOpen = !modeOpen; open = false"
             >
-              <Boxes v-if="mode === 'task'" :size="14" />
-              <ListChecks v-else-if="mode === 'plan'" :size="14" />
-              <MessageCircleQuestion v-else :size="14" />
-              <span>{{ mode === 'task' ? '任务' : mode === 'plan' ? '计划' : '问答' }}</span>
+              <component :is="modeIcon(mode)" :size="14" />
+              <span>{{ MODES.find((m) => m.id === mode)?.title || '任务' }}</span>
               <ChevronUp :size="12" style="color: var(--muted)" />
             </button>
 
@@ -197,7 +199,7 @@ watch(
                 @click="emit('selectMode', item.id); modeOpen = false"
               >
                 <component
-                  :is="item.id === 'task' ? Boxes : item.id === 'plan' ? ListChecks : MessageCircleQuestion"
+                  :is="modeIcon(item.id)"
                   :size="18"
                   style="color: var(--secondary)"
                 />
@@ -216,7 +218,7 @@ watch(
           </div>
 
           <button
-            v-if="mode === 'task' || mode === 'plan'"
+            v-if="mode === 'task' || mode === 'goal'"
             class="flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] transition-colors hover:opacity-80"
             :style="{ color: fullAccess ? 'var(--danger)' : 'var(--muted)' }"
             :title="fullAccess ? '完全访问已开启：工具调用直接执行，不再逐条询问（点击关闭）' : '点击开启完全访问：工具调用直接执行，不再逐条询问'"

@@ -1,4 +1,4 @@
-export type ChatMode = 'task' | 'plan' | 'qa'
+export type ChatMode = 'task' | 'goal' | 'qa'
 
 export interface PasteAttachment {
   kind: 'image' | 'video'

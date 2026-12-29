@@ -164,6 +164,21 @@ pub fn tools_schema() -> Value {
           "description": "读取当前任务清单，了解已完成与待办步骤。",
           "parameters": { "type": "object", "properties": {} }
         }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "goal_update",
+          "description": "在目标模式下读取或结束当前持久目标：只有收集到目标全部达成的证据后才调用 complete；同一阻塞条件连续 3 轮才可调用 blocked。",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "action": { "type": "string", "enum": ["status", "complete", "blocked"], "description": "status=读取目标状态；complete=目标已达成；blocked=报告具体阻塞条件" },
+              "reason": { "type": "string", "description": "action=blocked 时必填，说明具体阻塞条件" }
+            },
+            "required": ["action"]
+          }
+        }
       }
     ])
 }
@@ -192,7 +207,7 @@ pub fn is_high_risk_command(command: &str) -> bool {
 pub fn classify_risk(name: &str, args: &Value) -> Risk {
     match name {
         "get_system_info" | "list_dir" | "read_file" | "search_files" | "screenshot"
-        | "todo_write" | "todo_read" => Risk::Low,
+        | "todo_write" | "todo_read" | "goal_update" => Risk::Low,
         "write_file" | "edit_file" => Risk::Medium,
         "exec_command" => {
             let cmd = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
@@ -226,6 +241,11 @@ pub fn summarize(name: &str, args: &Value) -> String {
             args.get("path").and_then(|v| v.as_str()).unwrap_or("."),
             args.get("pattern").and_then(|v| v.as_str()).unwrap_or("*")
         ),
+        "goal_update" => args
+            .get("action")
+            .and_then(|v| v.as_str())
+            .unwrap_or("status")
+            .to_string(),
         _ => String::new(),
     }
 }
@@ -259,6 +279,25 @@ pub async fn execute_tool_with_dirs(
         "todo_read" => {
             let state = crate::core::todo::load();
             Ok(serde_json::to_string_pretty(&state).unwrap_or_default())
+        }
+        "goal_update" => {
+            let mut goal = crate::core::goal::load();
+            let action = str_arg(args, "action")?;
+            match action.as_str() {
+                "status" => Ok(serde_json::to_string_pretty(&goal).unwrap_or_default()),
+                "complete" => {
+                    goal.complete();
+                    crate::core::goal::save(&goal)?;
+                    Ok("目标已标记完成".into())
+                }
+                "blocked" => {
+                    let reason = str_arg(args, "reason")?;
+                    goal.report_blocked(&reason)?;
+                    crate::core::goal::save(&goal)?;
+                    Ok("已记录阻塞条件".into())
+                }
+                _ => Err(format!("未知 goal_update action：{action}")),
+            }
         }
         _ => Err(format!("未知工具：{name}")),
     }
@@ -631,6 +670,7 @@ mod tests {
         assert_eq!(classify_risk("exec_command", &json!({"command":"Get-ChildItem model"})), Risk::Medium);
         assert_eq!(classify_risk("write_file", &json!({"path":"a"})), Risk::Medium);
         assert_eq!(classify_risk("edit_file", &json!({"path":"a"})), Risk::Medium);
+        assert_eq!(classify_risk("goal_update", &json!({"action":"complete"})), Risk::Low);
     }
 
     #[test]
@@ -753,7 +793,7 @@ mod tests {
     #[test]
     fn tools_schema_contains_core_tools() {
         let s = tools_schema().to_string();
-        for name in ["exec_command", "read_file", "write_file", "edit_file", "list_dir", "search_files", "get_system_info", "screenshot"] {
+        for name in ["exec_command", "read_file", "write_file", "edit_file", "list_dir", "search_files", "get_system_info", "screenshot", "goal_update"] {
             assert!(s.contains(name), "missing tool {name}");
         }
     }

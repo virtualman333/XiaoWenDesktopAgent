@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import MarkdownIt from 'markdown-it'
-import { Film, Loader2, Play, ThumbsDown, ThumbsUp } from '@lucide/vue'
+import { Film, Loader2, ThumbsDown, ThumbsUp } from '@lucide/vue'
 import type { ChatMessageUi } from '../types'
 import ProcessPanel from './ProcessPanel.vue'
 
@@ -9,13 +9,11 @@ const props = defineProps<{
   message: ChatMessageUi
   streaming: boolean
   queued?: boolean
-  planMode?: boolean
 }>()
 
 const emit = defineEmits<{
   openLink: [url: string]
   feedback: [message: ChatMessageUi, positive: boolean]
-  executePlan: [text: string]
 }>()
 
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true })
@@ -98,15 +96,6 @@ function onMdClick(e: MouseEvent) {
       {{ message.text }}
     </div>
     <div v-else class="md" v-html="rendered" @click="onMdClick" />
-    <div v-if="planMode && message.text && !message.error && !streaming" class="mt-3">
-      <button
-        class="flex h-7 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium text-white"
-        style="background: var(--brand)"
-        @click="emit('executePlan', message.text)"
-      >
-        <Play :size="12" /> 按计划执行
-      </button>
-    </div>
   </div>
 
   <div
