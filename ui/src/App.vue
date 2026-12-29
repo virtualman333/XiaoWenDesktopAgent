@@ -244,8 +244,9 @@ onMounted(async () => {
         if (!p.ok && p.text === '已停止') {
           msg.interrupted = true
           if (!msg.text) msg.text = '（已中断）'
-        } else if (!p.ok && !msg.text) {
-          msg.text = `请求失败：${p.text}`
+        } else if (!p.ok) {
+          const reason = `请求失败：${p.text}`
+          msg.text = msg.text ? `${msg.text}\n\n${reason}` : reason
           msg.error = true
         }
       }
@@ -259,7 +260,7 @@ onMounted(async () => {
         status.value = p.text
       }
       persistSoon()
-      if (finished) void api.appendHistory({ role: 'assistant', content: p.text, ts: Date.now() }).catch(() => {})
+      if (finished && p.ok) void api.appendHistory({ role: 'assistant', content: p.text, ts: Date.now() }).catch(() => {})
       pump()
     }),
     onModelsUpdated((list) => {

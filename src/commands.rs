@@ -759,7 +759,7 @@ where
     F: FnMut(&str) + Send,
     G: FnMut(usize) + Send,
 {
-    let mut last_text = String::new();
+    let started_at = crate::core::memory::now_secs();
     let mut empty_retries = 0usize;
     for turn in 0..max_turns {
         if cancel.load(Ordering::Relaxed) {
@@ -782,7 +782,6 @@ where
             Ok(t) => t,
             Err(e) => return (false, e),
         };
-        last_text = text.clone();
         let calls = tool_calls_from_deltas(&deltas);
         crate::core::logger::info(format!(
             "Agent 第 {} 轮：正文 {} 字，工具调用 {} 个",
@@ -791,16 +790,15 @@ where
             calls.len()
         ));
         if calls.is_empty() {
-            // TODO 未完成却收到空回复/提前结束时，自动提示继续推进，而不是报「已完成」
+            // 仅当本次任务写过 TODO 且模型返回空响应时自动续跑，正常最终答复直接交付
             let todo = crate::core::todo::load();
-            let pending = todo.items.iter().find(|i| i.status != "completed");
-            if let Some(next) = pending
-                && empty_retries < 2
+            if let Some(next) =
+                should_retry_empty_agent_turn(&text, started_at, empty_retries, &todo)
             {
                 empty_retries += 1;
                 messages.push(json!({
                     "role": "assistant",
-                    "content": if text.is_empty() { Value::Null } else { json!(text) }
+                    "content": Value::Null
                 }));
                 messages.push(json!({
                     "role": "user",
@@ -915,7 +913,24 @@ where
             messages.push(json!({ "role": "tool", "tool_call_id": call.id, "content": preview }));
         }
     }
-    (true, if last_text.is_empty() { "已达最大工具轮次，请缩小任务范围后重试。".into() } else { last_text })
+    (false, max_turns_exhausted_message().into())
+}
+
+/// 空回复续跑条件：本次任务更新过 TODO、仍有未完成步骤、模型正文为空、重试未超上限。
+fn should_retry_empty_agent_turn<'a>(
+    text: &str,
+    started_at: u64,
+    empty_retries: usize,
+    todo: &'a crate::core::todo::TodoState,
+) -> Option<&'a crate::core::todo::TodoItem> {
+    if !text.trim().is_empty() || empty_retries >= 2 || todo.updated_at < started_at {
+        return None;
+    }
+    todo.items.iter().find(|i| i.status != "completed")
+}
+
+fn max_turns_exhausted_message() -> &'static str {
+    "已达最大工具轮次，任务未收尾；请继续追问以基于已有结果给出最终结论。"
 }
 
 fn last_text_str(msg: &Value) -> String {
@@ -1014,5 +1029,23 @@ mod tests {
         let plan = mode_system_prompt("plan", "");
         assert!(plan.contains("计划模式"));
         assert!(plan.contains("不要调用工具"));
+    }
+
+    #[test]
+    fn empty_agent_turn_retry_only_for_current_task_empty_reply() {
+        use crate::core::todo::{TodoItem, TodoState};
+        let todo = TodoState {
+            items: vec![TodoItem {
+                id: "t1".into(),
+                text: "编译验收".into(),
+                status: "in_progress".into(),
+            }],
+            plan: String::new(),
+            updated_at: 100,
+        };
+        assert!(should_retry_empty_agent_turn("", 100, 0, &todo).is_some());
+        assert!(should_retry_empty_agent_turn("已完成任务", 100, 0, &todo).is_none());
+        assert!(should_retry_empty_agent_turn("", 101, 0, &todo).is_none());
+        assert!(should_retry_empty_agent_turn("", 100, 2, &todo).is_none());
     }
 }
