@@ -172,7 +172,35 @@ pub struct ToolCallDelta {
     pub arguments: String,
 }
 
+fn text_of(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Array(arr) => arr
+            .iter()
+            .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+            .collect::<Vec<_>>()
+            .join(""),
+        _ => String::new(),
+    }
+}
+
+fn tool_call_delta(tc: &Value, fallback_index: usize) -> ToolCallDelta {
+    let f = tc.get("function").unwrap_or(&Value::Null);
+    let args = match f.get("arguments") {
+        Some(Value::String(s)) => s.clone(),
+        Some(v @ (Value::Object(_) | Value::Array(_))) => v.to_string(),
+        _ => String::new(),
+    };
+    ToolCallDelta {
+        index: tc.get("index").and_then(|v| v.as_u64()).unwrap_or(fallback_index as u64) as usize,
+        id: tc.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        name: f.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        arguments: args,
+    }
+}
+
 /// 逐行解析 SSE 中的一条 data 载荷，提取 (正文增量, 思维链增量, 工具调用片段)。
+/// 兼容 array/object 形式的 tool_calls、对象形式的 arguments 及旧版 function_call。
 pub fn parse_sse_payload_full(payload: &str) -> (String, String, Vec<ToolCallDelta>) {
     if payload.is_empty() || payload == "[DONE]" {
         return (String::new(), String::new(), Vec::new());
@@ -180,37 +208,49 @@ pub fn parse_sse_payload_full(payload: &str) -> (String, String, Vec<ToolCallDel
     let Ok(j) = serde_json::from_str::<Value>(payload) else {
         return (String::new(), String::new(), Vec::new());
     };
-    let delta = j.pointer("/choices/0/delta").unwrap_or(&Value::Null);
-    let reasoning = delta
-        .get("reasoning_content")
-        .or_else(|| delta.get("reasoning"))
+    let delta = j
+        .pointer("/choices/0/delta")
+        .or_else(|| j.pointer("/choices/0/message"))
+        .unwrap_or(&Value::Null);
+    let reasoning = text_of(
+        delta
+            .get("reasoning_content")
+            .or_else(|| delta.get("reasoning"))
+            .unwrap_or(&Value::Null),
+    );
+    let content = text_of(
+        delta
+            .get("content")
+            .unwrap_or(&Value::Null),
+    );
+    let mut calls = Vec::new();
+    if let Some(tc) = delta.get("tool_calls") {
+        match tc {
+            Value::Array(arr) => {
+                for (i, item) in arr.iter().enumerate() {
+                    calls.push(tool_call_delta(item, i));
+                }
+            }
+            Value::Object(_) => calls.push(tool_call_delta(tc, 0)),
+            _ => {}
+        }
+    }
+    if calls.is_empty()
+        && let Some(fc) = delta.get("function_call")
+    {
+        calls.push(tool_call_delta(
+            &json!({ "index": 0, "function": fc }),
+            0,
+        ));
+    }
+    (content, reasoning, calls)
+}
+
+pub fn parse_sse_finish_reason(payload: &str) -> Option<String> {
+    let j = serde_json::from_str::<Value>(payload).ok()?;
+    j.pointer("/choices/0/finish_reason")
         .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let content = delta
-        .get("content")
-        .or_else(|| j.pointer("/choices/0/message/content"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let tool_calls = delta
-        .get("tool_calls")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .map(|tc| {
-                    let f = tc.get("function").unwrap_or(&Value::Null);
-                    ToolCallDelta {
-                        index: tc.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
-                        id: tc.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                        name: f.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                        arguments: f.get("arguments").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    (content, reasoning, tool_calls)
+        .map(str::to_string)
 }
 
 pub fn parse_sse_payload(payload: &str) -> (String, String) {
@@ -439,9 +479,18 @@ where
         }
     }
 
-    let line = buffer.trim();
-    let p = line.strip_prefix("data:").map(str::trim).unwrap_or(line);
-    handle(p);
+    // 流结束：处理 buffer 中全部剩余行，避免末尾多条 SSE 事件被丢弃
+    for line in buffer.lines() {
+        let line = line.trim();
+        let p = if let Some(p) = line.strip_prefix("data:") {
+            p.trim()
+        } else if line.starts_with('{') {
+            line
+        } else {
+            continue;
+        };
+        handle(p);
+    }
 
     Ok(full)
 }
@@ -505,6 +554,23 @@ mod tests {
         assert_eq!(calls[0].id, "call_1");
         assert_eq!(calls[0].name, "exec_command");
         assert_eq!(calls[0].arguments["command"], "ipconfig");
+    }
+
+    #[test]
+    fn parses_object_tool_calls_and_legacy_function_call() {
+        let (c, _, calls) = parse_sse_payload_full(
+            r#"{"choices":[{"delta":{"tool_calls":{"index":0,"id":"c1","function":{"name":"todo_write","arguments":{"todos":[{"text":"a"}]}}}}}]}"#
+        );
+        assert!(c.is_empty());
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "todo_write");
+        assert!(calls[0].arguments.contains("todo"));
+
+        let (_, _, legacy) = parse_sse_payload_full(
+            r#"{"choices":[{"delta":{"function_call":{"name":"exec_command","arguments":"{\"command\":\"ipconfig\"}"}}}]}"#
+        );
+        assert_eq!(legacy.len(), 1);
+        assert_eq!(legacy[0].name, "exec_command");
     }
 
     #[test]

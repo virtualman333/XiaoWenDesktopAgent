@@ -760,7 +760,8 @@ where
     G: FnMut(usize) + Send,
 {
     let mut last_text = String::new();
-    for _turn in 0..max_turns {
+    let mut empty_retries = 0usize;
+    for turn in 0..max_turns {
         if cancel.load(Ordering::Relaxed) {
             return (false, "已停止".into());
         }
@@ -783,9 +784,39 @@ where
         };
         last_text = text.clone();
         let calls = tool_calls_from_deltas(&deltas);
+        crate::core::logger::info(format!(
+            "Agent 第 {} 轮：正文 {} 字，工具调用 {} 个",
+            turn + 1,
+            text.chars().count(),
+            calls.len()
+        ));
         if calls.is_empty() {
+            // TODO 未完成却收到空回复/提前结束时，自动提示继续推进，而不是报「已完成」
+            let todo = crate::core::todo::load();
+            let pending = todo.items.iter().find(|i| i.status != "completed");
+            if let Some(next) = pending
+                && empty_retries < 2
+            {
+                empty_retries += 1;
+                messages.push(json!({
+                    "role": "assistant",
+                    "content": if text.is_empty() { Value::Null } else { json!(text) }
+                }));
+                messages.push(json!({
+                    "role": "user",
+                    "content": format!(
+                        "请继续执行未完成的任务：{}。用 todo_write 把该步骤标为 in_progress，调用工具实际执行，完成后标为 completed；不要输出空回复。",
+                        next.text
+                    )
+                }));
+                continue;
+            }
+            if text.trim().is_empty() {
+                return (false, "模型返回了空响应，请重试或切换模型".into());
+            }
             return (true, text);
         }
+        empty_retries = 0;
 
         messages.push(json!({
             "role": "assistant",
