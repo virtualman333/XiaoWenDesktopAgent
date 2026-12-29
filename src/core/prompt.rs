@@ -10,7 +10,7 @@ pub const TOOL_DISCIPLINE: &str = r#"
 # 工具纪律（DSH 裁剪版）
 - 每次 exec_command 都检查输出里的 [exit code: N] 标记；失败必须先查明原因再继续，不要带着失败往前跑。
 - 查看文本文件用 read_file，不要用 shell 的 cat / type；大文件用 offset / limit 分段读取。
-- 覆盖文件前必须先用 read_file 读过；write_file 只做针对性修改，不顺手重构或重格式化无关代码。
+- 局部修改优先用 edit_file 做精确字符串替换；新建文件用 write_file，覆盖前必须先用 read_file 读过，不顺手重构或重格式化无关代码。
 - 按路径模式找文件用 search_files，不要用 shell 的 find / rg；命中后需要上下文时用 read_file 读取。
 - 不要声称看过某个文件却没有实际读过它。
 - 长任务给 exec_command 设置足够的 timeout_sec（编译、测试、全量检查建议 300-600），并拆成可验证的步骤。
@@ -72,6 +72,7 @@ mod tests {
         let p = task_prompt();
         assert!(p.contains("exit code"));
         assert!(p.contains("read_file"));
+        assert!(p.contains("edit_file"));
         assert!(p.contains("search_files"));
         assert!(p.contains("todo_write"));
         assert!(p.contains("P0 / P1 / P2"));

@@ -759,7 +759,8 @@ where
     F: FnMut(&str) + Send,
     G: FnMut(usize) + Send,
 {
-    let mut empty_retries = 0usize;
+    let mut completion_retries = 0usize;
+    let mut tool_turns = 0usize;
     // 本任务内模型成功写入清单的次数：<=1 视为「只建清单、不维护」，由宿主自动推进
     let mut todo_writes = 0usize;
     for turn in 0..max_turns {
@@ -834,32 +835,70 @@ where
             calls.len()
         ));
         if calls.is_empty() {
-            // 模型建过清单却返回空正文时自动续跑；正常最终答复直接交付并把清单收尾
+            // 完成判定以清单为准：存在未完成步骤时不得交付为「完成」，宿主自动推进下一步并续跑
             let todo = crate::core::todo::load();
-            if let Some(next) = should_retry_empty_agent_turn(&text, todo_writes, empty_retries, &todo) {
-                empty_retries += 1;
-                messages.push(json!({
-                    "role": "assistant",
-                    "content": Value::Null
-                }));
-                messages.push(json!({
-                    "role": "user",
-                    "content": format!(
-                        "请继续执行未完成的任务：{}。用 todo_write 把该步骤标为 in_progress，调用工具实际执行，完成后标为 completed；不要输出空回复。",
-                        next.text
-                    )
-                }));
-                continue;
+            let unfinished = next_incomplete_step(&todo);
+            if let Some((next, remaining)) = unfinished {
+                if let Some(decision) = decide_unfinished_continuation(
+                    &text,
+                    &todo,
+                    todo_writes > 0 || tool_turns > 0,
+                    completion_retries,
+                    COMPLETION_RETRY_MAX,
+                ) {
+                    completion_retries += 1;
+                    if decision.advance {
+                        advance_todos(app);
+                    } else {
+                        start_first_pending_todo(app);
+                    }
+                    let refreshed = crate::core::todo::load();
+                    let status_text = match next_incomplete_step(&refreshed) {
+                        Some((item, _)) => format!("清单未完成，自动推进：{}", item.text),
+                        None => "清单已全部完成，等待最终答复".into(),
+                    };
+                    let _ = app.emit(
+                        "agent-status",
+                        AgentStatusPayload {
+                            session_id: sid.to_string(),
+                            task_id: tid.to_string(),
+                            text: status_text,
+                        },
+                    );
+                    let followup = match next_incomplete_step(&refreshed) {
+                        Some((item, count)) => format!(
+                            "任务尚未完成，清单还有 {count} 个未完成步骤；请继续执行下一步：{}。调用工具实际执行，完成后用 todo_write 标为 completed，全部完成后再给出最终答复。{}",
+                            item.text,
+                            todo_snapshot_text(&refreshed).unwrap_or_default()
+                        ),
+                        None => "清单已全部完成，请基于已执行的工具结果给出最终答复。".into(),
+                    };
+                    messages.push(json!({
+                        "role": "assistant",
+                        "content": if text.is_empty() { Value::Null } else { json!(text) }
+                    }));
+                    messages.push(json!({ "role": "user", "content": followup }));
+                    continue;
+                }
+                // 续跑次数用尽或任务未实际开始：如实交付阶段结论，不把未完成项伪装成完成
+                let notice = format!(
+                    "\n\n[任务尚未收尾：清单仍有 {remaining} 项未完成，下一步为「{}」；请继续追问以推进。]",
+                    next.text
+                );
+                let body = if text.trim().is_empty() {
+                    format!("模型返回了空响应{notice}")
+                } else {
+                    format!("{}{}", text.trim_end(), notice)
+                };
+                return (true, body);
             }
             if text.trim().is_empty() {
                 return (false, "模型返回了空响应，请重试或切换模型".into());
             }
-            complete_todos(app, false);
+            complete_todos(app);
             return (true, text);
         }
-        empty_retries = 0;
         let mut turn_tool_ok = false;
-        let mut turn_todo_write = false;
 
         messages.push(json!({
             "role": "assistant",
@@ -939,7 +978,6 @@ where
             };
             if ok && is_todo_tool && call.name == "todo_write" {
                 todo_writes += 1;
-                turn_todo_write = true;
             }
             if ok && !is_todo_tool {
                 turn_tool_ok = true;
@@ -970,10 +1008,11 @@ where
             messages.push(json!({ "role": "tool", "tool_call_id": call.id, "content": preview }));
         }
         // 模型只建清单不维护时，按「一轮工具 = 推进一步」由宿主推进（完成当前步、开启下一步）
-        if turn_tool_ok && !turn_todo_write && todo_writes <= 1 {
-            advance_todos(app);
+        if turn_tool_ok {
+            tool_turns += 1;
         }
-        // 把最新清单快照附在本轮最后一条工具结果后，提醒模型自行维护状态
+        // 工具回执只提供清单快照，绝不代替模型把步骤标为 completed：
+        // 完成度由模型显式维护，宿主只在最终答复处做「未完成自动推进下一步」判定
         attach_todo_snapshot(&mut messages, &crate::core::todo::load());
     }
     // 轮次耗尽时先做一次不带工具的收尾总结，尽量交付阶段结论而非直接报错
@@ -999,8 +1038,17 @@ where
     .await
     {
         Ok(t) if !t.trim().is_empty() => {
-            complete_todos(app, false);
-            (true, t)
+            if let Some((next, count)) = next_incomplete_step(&crate::core::todo::load()) {
+                let notice = format!(
+                    "\n\n[已达轮次上限，任务尚未收尾：清单仍有 {count} 项未完成，下一步为「{}」；请继续追问以推进。]",
+                    next.text
+                );
+                start_first_pending_todo(app);
+                (true, format!("{}{}", t.trim_end(), notice))
+            } else {
+                complete_todos(app);
+                (true, t)
+            }
         }
         _ => (false, max_turns_exhausted_message().into()),
     }
@@ -1071,56 +1119,95 @@ fn compact_messages(messages: &mut [Value], budget: usize, keep_recent: usize) -
     folded
 }
 
-/// 空回复续跑条件：模型建过清单、仍有未完成步骤、正文为空、重试未超上限。
-fn should_retry_empty_agent_turn<'a>(
+/// 最终答复续跑上限：清单仍有未完成步骤时，宿主最多自动推进这么多次。
+const COMPLETION_RETRY_MAX: usize = 3;
+
+struct ContinuationDecision {
+    /// 模型给出了非空答复（视为当前步已结束），宿主推进到下一步
+    advance: bool,
+}
+
+/// 找出第一个未完成步骤与未完成总数：优先进行中步骤，其次第一个待办。
+fn next_incomplete_step(
+    todo: &crate::core::todo::TodoState,
+) -> Option<(&crate::core::todo::TodoItem, usize)> {
+    let unfinished: Vec<&crate::core::todo::TodoItem> = todo
+        .items
+        .iter()
+        .filter(|i| i.status != "completed")
+        .collect();
+    let count = unfinished.len();
+    let next = unfinished
+        .iter()
+        .find(|i| i.status == "in_progress")
+        .or_else(|| unfinished.first())
+        .copied();
+    next.map(|item| (item, count))
+}
+
+/// 任务完成判定：清单还有未完成步骤且本轮确实推进过工作时，要求模型继续执行下一步。
+fn decide_unfinished_continuation(
     text: &str,
-    todo_writes: usize,
-    empty_retries: usize,
-    todo: &'a crate::core::todo::TodoState,
-) -> Option<&'a crate::core::todo::TodoItem> {
-    if !text.trim().is_empty() || empty_retries >= 2 || todo_writes == 0 {
+    todo: &crate::core::todo::TodoState,
+    has_worked: bool,
+    retries: usize,
+    max_retries: usize,
+) -> Option<ContinuationDecision> {
+    next_incomplete_step(todo)?;
+    if !has_worked || retries >= max_retries {
         return None;
     }
-    todo.items.iter().find(|i| i.status != "completed")
+    Some(ContinuationDecision {
+        advance: !text.trim().is_empty(),
+    })
 }
 
 /// 清单里没有进行中步骤时，把第一个 pending 置为 in_progress。
 fn start_first_pending_todo(app: &AppHandle) {
     let mut t = crate::core::todo::load();
-    if t.items.iter().any(|i| i.status == "in_progress") {
-        return;
+    if start_first_pending_state(&mut t) {
+        save_and_emit_todos(app, &mut t);
     }
-    let Some(first) = t.items.iter_mut().find(|i| i.status == "pending") else {
-        return;
+}
+
+fn start_first_pending_state(state: &mut crate::core::todo::TodoState) -> bool {
+    if state.items.iter().any(|i| i.status == "in_progress") {
+        return false;
+    }
+    let Some(first) = state.items.iter_mut().find(|i| i.status == "pending") else {
+        return false;
     };
     first.status = "in_progress".into();
-    save_and_emit_todos(app, &mut t);
+    true
 }
 
 /// 宿主代为推进：完成当前 in_progress，并把下一个 pending 置为 in_progress。
 fn advance_todos(app: &AppHandle) {
     let mut t = crate::core::todo::load();
-    let mut changed = false;
-    if let Some(cur) = t.items.iter_mut().find(|i| i.status == "in_progress") {
-        cur.status = "completed".into();
-        changed = true;
-    }
-    if let Some(next) = t.items.iter_mut().find(|i| i.status == "pending") {
-        next.status = "in_progress".into();
-        changed = true;
-    }
-    if changed {
+    if advance_todo_state(&mut t) {
         save_and_emit_todos(app, &mut t);
     }
 }
 
-/// 任务收尾：`all` 为 true 时把全部未完成项标为 completed（模型已给出最终答复），
-/// 为 false 时只收掉残留的 in_progress（轮次耗尽的阶段性收尾）。
-fn complete_todos(app: &AppHandle, all: bool) {
+fn advance_todo_state(state: &mut crate::core::todo::TodoState) -> bool {
+    let mut changed = false;
+    if let Some(cur) = state.items.iter_mut().find(|i| i.status == "in_progress") {
+        cur.status = "completed".into();
+        changed = true;
+    }
+    if let Some(next) = state.items.iter_mut().find(|i| i.status == "pending") {
+        next.status = "in_progress".into();
+        changed = true;
+    }
+    changed
+}
+
+/// 清单全部完成时的收尾兜底：把残留的 in_progress 标为 completed。
+fn complete_todos(app: &AppHandle) {
     let mut t = crate::core::todo::load();
     let mut changed = false;
     for item in &mut t.items {
-        if item.status == "in_progress" || (all && item.status == "pending") {
+        if item.status == "in_progress" {
             item.status = "completed".into();
             changed = true;
         }
@@ -1160,7 +1247,7 @@ fn todo_snapshot_text(todo: &crate::core::todo::TodoState) -> Option<String> {
         s.push_str(&format!("{}. [{}] {}\n", i + 1, item.status, item.text));
     }
     s.push_str(
-        "</todo>\n若刚完成的步骤已经结束，立即调用 todo_write 更新清单状态；全部完成则把所有项标为 completed。",
+        "</todo>\n清单状态只以 todo_write 为准；完成一步后立即调用 todo_write 把它标为 completed 并开启下一步，全部完成后再给出最终答复。",
     );
     Some(s)
 }
@@ -1273,21 +1360,81 @@ mod tests {
     }
 
     #[test]
-    fn empty_agent_turn_retry_only_for_current_task_empty_reply() {
+    fn unfinished_step_detection_prefers_in_progress_and_counts_remaining() {
+        use crate::core::todo::{TodoItem, TodoState};
+        let empty = TodoState::default();
+        assert!(next_incomplete_step(&empty).is_none());
+
+        let all_done = TodoState {
+            items: vec![TodoItem { id: "t1".into(), text: "a".into(), status: "completed".into() }],
+            ..Default::default()
+        };
+        assert!(next_incomplete_step(&all_done).is_none());
+
+        let todo = TodoState {
+            items: vec![
+                TodoItem { id: "t1".into(), text: "已完成".into(), status: "completed".into() },
+                TodoItem { id: "t2".into(), text: "待办一".into(), status: "pending".into() },
+                TodoItem { id: "t3".into(), text: "进行中".into(), status: "in_progress".into() },
+                TodoItem { id: "t4".into(), text: "待办二".into(), status: "pending".into() },
+            ],
+            ..Default::default()
+        };
+        let (next, remaining) = next_incomplete_step(&todo).unwrap();
+        assert_eq!(next.text, "进行中");
+        assert_eq!(remaining, 3);
+    }
+
+    #[test]
+    fn unfinished_continuation_advances_only_after_nonempty_final_reply() {
         use crate::core::todo::{TodoItem, TodoState};
         let todo = TodoState {
-            items: vec![TodoItem {
-                id: "t1".into(),
-                text: "编译验收".into(),
-                status: "in_progress".into(),
-            }],
-            plan: String::new(),
-            updated_at: 100,
+            items: vec![
+                TodoItem { id: "t1".into(), text: "进行中".into(), status: "in_progress".into() },
+                TodoItem { id: "t2".into(), text: "下一步".into(), status: "pending".into() },
+            ],
+            ..Default::default()
         };
-        assert!(should_retry_empty_agent_turn("", 1, 0, &todo).is_some());
-        assert!(should_retry_empty_agent_turn("已完成任务", 1, 0, &todo).is_none());
-        assert!(should_retry_empty_agent_turn("", 0, 0, &todo).is_none());
-        assert!(should_retry_empty_agent_turn("", 1, 2, &todo).is_none());
+        // 空回复：保持当前步进行中，直接续跑
+        let empty = decide_unfinished_continuation("", &todo, true, 0, COMPLETION_RETRY_MAX).unwrap();
+        assert!(!empty.advance);
+        // 非空最终答复：宿主推进到下一步
+        let final_reply = decide_unfinished_continuation("已完成", &todo, true, 0, COMPLETION_RETRY_MAX).unwrap();
+        assert!(final_reply.advance);
+        // 未实际执行过工具，或续跑已达上限：不再续跑
+        assert!(decide_unfinished_continuation("", &todo, false, 0, COMPLETION_RETRY_MAX).is_none());
+        assert!(decide_unfinished_continuation("已完成", &todo, true, COMPLETION_RETRY_MAX, COMPLETION_RETRY_MAX).is_none());
+        // 清单全部完成时允许交付
+        let done = TodoState {
+            items: vec![TodoItem { id: "t1".into(), text: "完成".into(), status: "completed".into() }],
+            ..Default::default()
+        };
+        assert!(decide_unfinished_continuation("已完成", &done, true, 0, COMPLETION_RETRY_MAX).is_none());
+    }
+
+    #[test]
+    fn todo_state_advances_step_by_step_until_all_completed() {
+        use crate::core::todo::{TodoItem, TodoState};
+        let mut state = TodoState {
+            items: (1..=3)
+                .map(|i| TodoItem { id: format!("t{i}"), text: format!("步骤 {i}"), status: "pending".into() })
+                .collect(),
+            ..Default::default()
+        };
+        assert!(start_first_pending_state(&mut state));
+        assert_eq!(state.items[0].status, "in_progress");
+        assert!(!start_first_pending_state(&mut state));
+
+        for expect in [1usize, 2, 3] {
+            assert!(advance_todo_state(&mut state));
+            assert_eq!(state.items[expect - 1].status, "completed");
+            if expect < 3 {
+                assert_eq!(state.items[expect].status, "in_progress");
+            }
+        }
+        assert!(state.items.iter().all(|i| i.status == "completed"));
+        assert!(!advance_todo_state(&mut state));
+        assert!(next_incomplete_step(&state).is_none());
     }
 
     #[test]

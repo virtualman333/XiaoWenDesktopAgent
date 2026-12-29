@@ -32,7 +32,7 @@ pub fn tools_schema() -> Value {
         "type": "function",
         "function": {
           "name": "exec_command",
-          "description": "在用户本机 Windows 上执行一条 PowerShell 命令，并返回标准输出/错误。用于系统查询、诊断、运行脚本等。",
+          "description": "在用户本机 Windows 上执行一条 PowerShell 命令，并返回标准输出/错误（UTF-8）。用于系统查询、诊断、运行脚本等；检索中文文本请用 Get-Content -Encoding UTF8 | Select-String。",
           "parameters": {
             "type": "object",
             "properties": {
@@ -47,13 +47,13 @@ pub fn tools_schema() -> Value {
         "type": "function",
         "function": {
           "name": "read_file",
-          "description": "读取本机文本文件（UTF-8），可指定起始行和行数。",
+          "description": "读取本机文本文件（UTF-8），可指定起始行和行数；输出按整行截断并标明行范围，长文件建议用 limit=25~30 分段读取。",
           "parameters": {
             "type": "object",
             "properties": {
               "path": { "type": "string" },
               "offset": { "type": "integer", "description": "起始行号，从 1 开始" },
-              "limit": { "type": "integer", "description": "最多读取行数" }
+              "limit": { "type": "integer", "description": "最多读取行数，默认 60；长文件建议 25~30" }
             },
             "required": ["path"]
           }
@@ -63,11 +63,28 @@ pub fn tools_schema() -> Value {
         "type": "function",
         "function": {
           "name": "write_file",
-          "description": "写入或覆盖本机文本文件（会自动创建父目录）。",
+          "description": "新建或整体覆盖本机文本文件（会自动创建父目录）。局部修改优先使用 edit_file。",
           "parameters": {
             "type": "object",
             "properties": { "path": { "type": "string" }, "content": { "type": "string" } },
             "required": ["path", "content"]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "edit_file",
+          "description": "对已存在的本机文本文件做精确字符串替换，保留原文件换行风格与其余内容；局部修改首选此工具。",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "path": { "type": "string" },
+              "old_string": { "type": "string", "description": "要替换的原文，必须精确匹配；命中多处时补充上下文使其唯一，或设置 replace_all" },
+              "new_string": { "type": "string", "description": "替换后的文本" },
+              "replace_all": { "type": "boolean", "description": "是否替换全部命中，默认 false" }
+            },
+            "required": ["path", "old_string", "new_string"]
           }
         }
       },
@@ -176,7 +193,7 @@ pub fn classify_risk(name: &str, args: &Value) -> Risk {
     match name {
         "get_system_info" | "list_dir" | "read_file" | "search_files" | "screenshot"
         | "todo_write" | "todo_read" => Risk::Low,
-        "write_file" => Risk::Medium,
+        "write_file" | "edit_file" => Risk::Medium,
         "exec_command" => {
             let cmd = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
             if is_high_risk_command(cmd) {
@@ -199,7 +216,7 @@ pub fn summarize(name: &str, args: &Value) -> String {
             .chars()
             .take(160)
             .collect(),
-        "read_file" | "write_file" | "list_dir" => args
+        "read_file" | "write_file" | "edit_file" | "list_dir" => args
             .get("path")
             .and_then(|v| v.as_str())
             .unwrap_or("")
@@ -228,6 +245,7 @@ pub async fn execute_tool_with_dirs(
         "exec_command" => exec_command_with_dirs(args, dirs).await,
         "read_file" => read_file_with_dirs(args, dirs),
         "write_file" => write_file_with_dirs(args, dirs),
+        "edit_file" => edit_file_with_dirs(args, dirs),
         "list_dir" => list_dir_with_dirs(args, dirs),
         "search_files" => search_files_with_dirs(args, dirs),
         "get_system_info" => get_system_info(),
@@ -266,7 +284,12 @@ fn truncate(text: &str, max: usize) -> String {
 async fn exec_command_with_dirs(args: &Value, dirs: &[String]) -> Result<String, String> {
     let command = str_arg(args, "command")?;
     let mut cmd = Command::new("powershell");
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &command]);
+    // 中文 Windows 的 PowerShell 5.1 默认按 GBK/OEM 写管道，Select-String 等命令输出会变乱码；
+    // 强制 stdout/stderr 使用 UTF-8，与 Rust 侧 from_utf8_lossy 对齐
+    let ps_command = format!(
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; {command}"
+    );
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &ps_command]);
     // 不弹出黑色控制台窗口
     #[cfg(windows)]
     cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
@@ -311,25 +334,137 @@ fn read_file_with_dirs(args: &Value, dirs: &[String]) -> Result<String, String> 
     let text = std::fs::read_to_string(&path).map_err(|e| format!("读取失败：{e}"))?;
     let lines: Vec<&str> = text.lines().collect();
     let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as usize;
-    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(200).clamp(1, 500) as usize;
-    let picked: Vec<String> = lines
+    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(60).clamp(1, 500) as usize;
+    let (body, shown, picked_len) = render_line_range(&lines, offset, limit, 6000);
+    let head = format!("[第 {offset}–{} 行，本文件共 {} 行]", offset + shown.saturating_sub(1), lines.len());
+    let tail = if shown < picked_len {
+        format!(
+            "\n…[输出超长，已按整行截断；本次显示前 {shown} 行，还有 {} 行未显示，请用 offset={} 继续读取]",
+            picked_len - shown,
+            offset + shown
+        )
+    } else {
+        String::new()
+    };
+    Ok(format!("{head}\n{body}{tail}"))
+}
+
+/// 按整行输出预算构建行文本，绝不把最后一行从中间截断。
+/// 返回 (正文, 实际输出行数, 本次请求行数)。
+fn render_line_range(lines: &[&str], offset: usize, limit: usize, max_chars: usize) -> (String, usize, usize) {
+    let picked: Vec<(usize, &str)> = lines
         .iter()
-        .skip(offset - 1)
-        .take(limit)
         .enumerate()
-        .map(|(i, l)| format!("{}: {l}", offset + i))
+        .skip(offset.saturating_sub(1))
+        .take(limit)
+        .map(|(i, l)| (offset + i, *l))
         .collect();
-    Ok(truncate(&picked.join("\n"), 6000))
+    let mut out = String::new();
+    let mut used = 0usize;
+    let mut shown = 0usize;
+    for (no, line) in picked.iter() {
+        let entry = format!("{no}: {line}");
+        let entry_len = entry.chars().count();
+        if shown > 0 && used + entry_len + 1 > max_chars {
+            break;
+        }
+        if shown > 0 {
+            out.push('\n');
+            used += 1;
+        }
+        if used + entry_len > max_chars {
+            let head: String = entry.chars().take(max_chars.saturating_sub(used)).collect();
+            out.push_str(&head);
+            out.push_str("…[单行过长已截断]");
+            shown += 1;
+            break;
+        }
+        out.push_str(&entry);
+        used += entry_len;
+        shown += 1;
+    }
+    (out, shown, picked.len())
 }
 
 fn write_file_with_dirs(args: &Value, dirs: &[String]) -> Result<String, String> {
     let path = resolve_path_with_dirs(&str_arg(args, "path")?, dirs)?;
     let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
+    atomic_write(&path, content)?;
+    Ok(format!("已写入 {}（{} 字符）", path.display(), content.chars().count()))
+}
+
+/// 精确字符串替换：未命中或多义命中直接报错，绝不猜测修改位置。
+fn edit_file_with_dirs(args: &Value, dirs: &[String]) -> Result<String, String> {
+    let path = resolve_path_with_dirs(&str_arg(args, "path")?, dirs)?;
+    let old = args
+        .get("old_string")
+        .and_then(|v| v.as_str())
+        .ok_or("缺少参数：old_string")?;
+    let new = args
+        .get("new_string")
+        .and_then(|v| v.as_str())
+        .ok_or("缺少参数：new_string")?;
+    if old.is_empty() {
+        return Err("old_string 不能为空".into());
+    }
+    if old == new {
+        return Err("old_string 与 new_string 相同，无需修改".into());
+    }
+    let replace_all = args
+        .get("replace_all")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let raw = std::fs::read_to_string(&path).map_err(|e| format!("读取失败：{e}"))?;
+    // 匹配串统一按 \n 规范化后还原为原文件换行风格，避免 CRLF 文件失配或整文件换行被改写
+    let crlf = raw.contains("\r\n");
+    let old_pat = normalize_newlines(old, crlf);
+    let new_text = normalize_newlines(new, crlf);
+    let hits = raw.matches(&old_pat).count();
+    if hits == 0 {
+        return Err(format!(
+            "未找到要替换的原文（{} 字符）；请先用 read_file 核对精确内容",
+            old.chars().count()
+        ));
+    }
+    if !replace_all && hits > 1 {
+        return Err(format!(
+            "原文命中 {hits} 处，请补充上下文使其唯一，或设置 replace_all=true"
+        ));
+    }
+    let updated = if replace_all {
+        raw.replace(&old_pat, &new_text)
+    } else {
+        raw.replacen(&old_pat, &new_text, 1)
+    };
+    atomic_write(&path, &updated)?;
+    Ok(format!(
+        "已替换 {hits} 处（{} → {} 字符）",
+        raw.chars().count(),
+        updated.chars().count()
+    ))
+}
+
+fn normalize_newlines(text: &str, crlf: bool) -> String {
+    let lf = text.replace("\r\n", "\n");
+    if crlf { lf.replace('\n', "\r\n") } else { lf }
+}
+
+/// 同目录临时文件 + rename，避免写入中断留下半截文件。
+fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
     }
-    std::fs::write(&path, content).map_err(|e| format!("写入失败：{e}"))?;
-    Ok(format!("已写入 {}（{} 字符）", path.display(), content.chars().count()))
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = path.with_file_name(format!(".{name}.xiaowen-{}.tmp", std::process::id()));
+    if let Err(e) = std::fs::write(&tmp, content) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("写入失败：{e}"));
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("替换文件失败：{e}"));
+    }
+    Ok(())
 }
 
 fn list_dir_with_dirs(args: &Value, dirs: &[String]) -> Result<String, String> {
@@ -495,6 +630,7 @@ mod tests {
         assert_eq!(classify_risk("exec_command", &json!({"command":"ipconfig"})), Risk::Medium);
         assert_eq!(classify_risk("exec_command", &json!({"command":"Get-ChildItem model"})), Risk::Medium);
         assert_eq!(classify_risk("write_file", &json!({"path":"a"})), Risk::Medium);
+        assert_eq!(classify_risk("edit_file", &json!({"path":"a"})), Risk::Medium);
     }
 
     #[test]
@@ -513,12 +649,111 @@ mod tests {
         assert!(out.contains("agent-ok"), "unexpected output: {out}");
         let info = execute_tool("get_system_info", &json!({}), true).await.unwrap();
         assert!(info.contains("OS: windows"));
+        let zh = execute_tool("exec_command", &json!({"command":"Write-Output '中文注释正常'"}), true)
+            .await
+            .unwrap();
+        assert!(zh.contains("中文注释正常"), "中文输出乱码：{zh}");
+    }
+
+    #[test]
+    fn read_file_range_truncates_whole_lines_and_reports_offset() {
+        let lines: Vec<&str> = (1..=100).map(|_| "中文注释行，长度适中 abcdefghij").collect();
+        let (body, shown, picked) = render_line_range(&lines, 1, 60, 200);
+        assert!(shown > 0 && shown < picked);
+        assert_eq!(body.lines().next().unwrap(), "1: 中文注释行，长度适中 abcdefghij");
+        assert!(body.lines().all(|l| l.ends_with("abcdefghij")), "整行被截断：{body}");
+    }
+
+    #[tokio::test]
+    async fn edit_file_replaces_exact_text_and_preserves_newlines() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(".qa-config")
+            .join("tmp")
+            .join(format!("edit-file-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let dirs = vec![root.to_string_lossy().into_owned()];
+
+        execute_tool_with_dirs(
+            "write_file",
+            &json!({"path": "a.txt", "content": "foo\nbaz\nfoo\n"}),
+            &dirs,
+        )
+        .await
+        .unwrap();
+
+        // 多义命中必须报错
+        let err = execute_tool_with_dirs(
+            "edit_file",
+            &json!({"path": "a.txt", "old_string": "foo", "new_string": "bar"}),
+            &dirs,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("命中 2 处"), "unexpected error: {err}");
+
+        // 补充上下文后唯一命中
+        execute_tool_with_dirs(
+            "edit_file",
+            &json!({"path": "a.txt", "old_string": "baz\nfoo", "new_string": "baz\nbar"}),
+            &dirs,
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "foo\nbaz\nbar\n");
+
+        // replace_all 替换全部命中
+        execute_tool_with_dirs(
+            "edit_file",
+            &json!({"path": "a.txt", "old_string": "foo", "new_string": "qux", "replace_all": true}),
+            &dirs,
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "qux\nbaz\nbar\n");
+
+        // 未命中、相同文本、空原文均 fast-fail
+        assert!(execute_tool_with_dirs(
+            "edit_file",
+            &json!({"path": "a.txt", "old_string": "missing", "new_string": "x"}),
+            &dirs,
+        ).await.unwrap_err().contains("未找到"));
+        assert!(execute_tool_with_dirs(
+            "edit_file",
+            &json!({"path": "a.txt", "old_string": "qux", "new_string": "qux"}),
+            &dirs,
+        ).await.unwrap_err().contains("无需修改"));
+        assert!(execute_tool_with_dirs(
+            "edit_file",
+            &json!({"path": "a.txt", "old_string": "", "new_string": "x"}),
+            &dirs,
+        ).await.unwrap_err().contains("不能为空"));
+
+        // CRLF 文件接受 LF 匹配串并保持 CRLF 换行风格
+        std::fs::write(root.join("win.txt"), "x\r\ny\r\n").unwrap();
+        execute_tool_with_dirs(
+            "edit_file",
+            &json!({"path": "win.txt", "old_string": "x\ny", "new_string": "a\nb"}),
+            &dirs,
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("win.txt")).unwrap(), "a\r\nb\r\n");
+
+        // 无临时文件残留
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn tools_schema_contains_core_tools() {
         let s = tools_schema().to_string();
-        for name in ["exec_command", "read_file", "write_file", "list_dir", "search_files", "get_system_info", "screenshot"] {
+        for name in ["exec_command", "read_file", "write_file", "edit_file", "list_dir", "search_files", "get_system_info", "screenshot"] {
             assert!(s.contains(name), "missing tool {name}");
         }
     }
