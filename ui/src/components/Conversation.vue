@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from 'vue'
-import { Diamond, RefreshCw, Sun, Moon } from '@lucide/vue'
+import { RefreshCw, Sun, Moon } from '@lucide/vue'
 import MessageItem from './MessageItem.vue'
 import Composer from './Composer.vue'
 import QueuePanel from './QueuePanel.vue'
@@ -76,7 +76,7 @@ watch(
       style="border-color: var(--border)"
     >
       <div class="flex items-center gap-2.5">
-        <Diamond :size="15" style="color: var(--brand)" />
+        <img src="../assets/logo.png" alt="" class="h-4 w-4 rounded-[4px] object-contain" />
         <span class="text-[15px] font-semibold">{{ session.title }}</span>
       </div>
       <div class="flex items-center gap-1">

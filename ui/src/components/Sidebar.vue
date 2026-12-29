@@ -66,10 +66,11 @@ function commitEdit() {
   >
     <div class="flex items-center justify-between px-4 pt-4 pb-3">
       <div class="flex items-center gap-2">
-        <span
-          class="flex h-6 w-6 items-center justify-center rounded-[7px] text-[13px] font-semibold text-white"
-          style="background: var(--brand)"
-        >问</span>
+        <img
+          src="../assets/logo.png"
+          alt="小问助手"
+          class="h-6 w-6 rounded-[7px] object-contain"
+        />
         <span class="text-[15px] font-semibold tracking-tight">小问助手</span>
       </div>
       <button
@@ -230,7 +231,7 @@ function commitEdit() {
     </div>
 
     <div class="flex items-center justify-between px-4 pb-3 pt-2">
-      <span class="text-[11px]" style="color: var(--muted)">v2.8.3 · Rust</span>
+      <span class="text-[11px]" style="color: var(--muted)">v2.9.0 · Rust</span>
       <div class="flex items-center gap-2">
         <button
           class="flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-[var(--hover)]"

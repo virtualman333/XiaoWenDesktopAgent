@@ -31,10 +31,11 @@ function onMdClick(e: MouseEvent) {
 <template>
   <div v-if="message.role === 'assistant'" class="w-full">
     <div class="mb-2.5 flex items-center gap-2.5">
-      <span
-        class="flex h-[26px] w-[26px] items-center justify-center rounded-full text-[12px] font-semibold text-white"
-        style="background: var(--brand)"
-      >问</span>
+      <img
+        src="../assets/logo.png"
+        alt="小问"
+        class="h-[26px] w-[26px] rounded-full object-contain"
+      />
       <span class="text-[13px] font-semibold">小问</span>
       <span v-if="message.elapsedMs" class="text-[11px]" style="color: var(--muted)">
         已处理 {{ Math.max(1, Math.round(message.elapsedMs / 1000)) }} s

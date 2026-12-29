@@ -273,7 +273,7 @@ async function save() {
           <span>{{ c.label }}</span>
         </button>
 
-        <div class="mt-auto px-1 text-[11px]" style="color: var(--muted)">v2.8.3 · Rust</div>
+        <div class="mt-auto px-1 text-[11px]" style="color: var(--muted)">v2.9.0 · Rust</div>
       </aside>
 
       <!-- 右侧内容 -->
@@ -463,7 +463,7 @@ async function save() {
                 <div>
                   <div class="text-[14px] font-medium">允许完全访问</div>
                   <div class="mt-0.5 text-[12px]" style="color: var(--muted)">
-                    常规工具免确认；高危命令始终需显式确认
+                    开启后工具调用直接执行，不再逐条确认（含高危命令）
                   </div>
                 </div>
                 <button
@@ -721,7 +721,7 @@ async function save() {
               </div>
               <div class="flex items-center justify-between text-[12px]">
                 <span style="color: var(--muted)">版本</span>
-                <span>v2.8.3 · Rust / Tauri v2</span>
+                <span>v2.9.0 · Rust / Tauri v2</span>
               </div>
             </div>
           </template>

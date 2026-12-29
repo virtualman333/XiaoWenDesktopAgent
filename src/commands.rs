@@ -750,7 +750,8 @@ where
                     summary,
                 },
             );
-            let need_confirm = risk == Risk::High || !full_access;
+            // 用户开启「允许完全访问」后不再逐条询问，风险等级仍用于界面标红与日志
+            let need_confirm = !full_access;
             let approved = if need_confirm {
                 let (tx, mut rx) = oneshot::channel::<bool>();
                 let key = format!("{tid}:{}", call.id);

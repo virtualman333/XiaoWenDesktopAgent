@@ -216,7 +216,7 @@ watch(
             v-if="mode === 'task'"
             class="flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] transition-colors hover:opacity-80"
             :style="{ color: fullAccess ? 'var(--danger)' : 'var(--muted)' }"
-            :title="fullAccess ? '完全访问已开启：常规工具免确认，高危命令仍需确认（点击关闭）' : '点击开启完全访问：常规工具免确认，高危命令仍需确认'"
+            :title="fullAccess ? '完全访问已开启：工具调用直接执行，不再逐条询问（点击关闭）' : '点击开启完全访问：工具调用直接执行，不再逐条询问'"
             @click="emit('toggleFullAccess')"
           >
             <ShieldCheck v-if="fullAccess" :size="13" />
