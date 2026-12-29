@@ -31,8 +31,10 @@ const emit = defineEmits<{
   createWorkspace: [payload: { name: string; dir: string }]
   renameWorkspace: [id: string, name: string]
   deleteWorkspace: [id: string]
+  setWorkspaceDir: [dir: string]
   newSession: []
   select: [id: string]
+  renameSession: [id: string, title: string]
   removeSession: [id: string]
   toggleTheme: []
   openSettings: []
@@ -65,6 +67,42 @@ function commitEdit() {
   else emit('createWorkspace', { name: e.value, dir: e.dir })
   editing.value = null
   open.value = false
+}
+
+const editingDir = ref(false)
+const dirDraft = ref('')
+const editingSession = ref<{ id: string; value: string } | null>(null)
+
+function startDirEdit() {
+  dirDraft.value = activeWorkspace.value?.dirs[0] || ''
+  editingDir.value = true
+}
+
+function commitDirEdit() {
+  if (!editingDir.value) return
+  editingDir.value = false
+  const d = dirDraft.value.trim()
+  if (d && d !== activeWorkspace.value?.dirs[0]) emit('setWorkspaceDir', d)
+}
+
+async function chooseDirForActive() {
+  const picked = await api.pickDirectory().catch(() => null)
+  if (picked) {
+    dirDraft.value = picked
+    commitDirEdit()
+  }
+}
+
+function startSessionRename(s: ChatSession) {
+  editingSession.value = { id: s.id, value: s.title }
+}
+
+function commitSessionRename() {
+  const e = editingSession.value
+  if (!e) return
+  editingSession.value = null
+  const title = e.value.trim()
+  if (title) emit('renameSession', e.id, title)
 }
 </script>
 
@@ -224,14 +262,44 @@ function commitEdit() {
     </div>
 
     <div
-      v-if="activeWorkspace?.dirs.length"
-      class="flex items-center gap-1.5 px-4 pb-2 text-[11px]"
+      v-if="activeWorkspace?.dirs.length && !editingDir"
+      class="mx-3 mb-2 flex cursor-pointer items-center gap-1.5 rounded-md px-1 py-1 text-[11px] hover:bg-[var(--hover)]"
       style="color: var(--muted)"
+      title="点击修改工作目录"
+      @click="startDirEdit"
     >
       <Folder :size="11" class="shrink-0" />
       <span class="min-w-0 flex-1 truncate" :title="activeWorkspace?.dirs.join('；')">
         这个空间的工作目录：{{ activeWorkspace?.dirs[0] }}<template v-if="(activeWorkspace?.dirs.length ?? 0) > 1"> 等 {{ activeWorkspace?.dirs.length }} 个</template>
       </span>
+      <Pencil :size="10" class="shrink-0 opacity-60" />
+    </div>
+    <div
+      v-else-if="editingDir"
+      class="mx-3 mb-2 rounded-md border p-1.5"
+      style="border-color: var(--brand); background: var(--surface)"
+    >
+      <div class="flex items-center gap-1">
+        <input
+          v-model="dirDraft"
+          placeholder="工作目录"
+          class="min-w-0 flex-1 rounded border px-1.5 py-0.5 text-[11px] outline-none"
+          style="background: var(--bg); border-color: var(--border); color: var(--text)"
+          autofocus
+          @keydown.enter.prevent="commitDirEdit"
+          @keydown.esc.prevent="editingDir = false"
+        />
+        <button class="p-0.5" style="color: var(--brand)" title="选择目录" @click="chooseDirForActive">
+          <Folder :size="11" />
+        </button>
+        <button class="p-0.5" style="color: var(--brand)" title="保存" @click="commitDirEdit">
+          <Check :size="11" />
+        </button>
+        <button class="p-0.5" style="color: var(--muted)" title="取消" @click="editingDir = false">
+          <X :size="11" />
+        </button>
+      </div>
+      <div class="mt-1 text-[10px]" style="color: var(--muted)">留空将在用户目录下按时间戳创建新目录</div>
     </div>
 
     <div class="px-3 pb-3">
@@ -266,15 +334,39 @@ function commitEdit() {
           class="absolute left-0 top-2 h-[18px] w-[2.5px] rounded-full"
           style="background: var(--brand)"
         />
-        <span class="min-w-0 flex-1 truncate cursor-pointer">{{ s.title }}</span>
-        <button
-          class="hidden p-0.5 hover:text-[var(--danger)] group-hover:block"
-          style="color: var(--muted)"
-          title="删除会话"
-          @click.stop="emit('removeSession', s.id)"
-        >
-          <X :size="12" />
-        </button>
+        <template v-if="editingSession?.id === s.id">
+          <input
+            v-model="editingSession.value"
+            class="min-w-0 flex-1 rounded border px-1.5 py-0.5 text-[12px] outline-none"
+            style="background: var(--bg); border-color: var(--brand); color: var(--text)"
+            autofocus
+            @click.stop
+            @keydown.enter.prevent="commitSessionRename"
+            @keydown.esc.prevent="editingSession = null"
+            @blur="commitSessionRename"
+          />
+        </template>
+        <template v-else>
+          <span class="min-w-0 flex-1 truncate cursor-pointer" :title="`${s.title}（双击重命名）`" @dblclick.stop="startSessionRename(s)">
+            {{ s.title }}
+          </span>
+          <button
+            class="hidden p-0.5 hover:text-[var(--brand)] group-hover:block"
+            style="color: var(--muted)"
+            title="重命名会话"
+            @click.stop="startSessionRename(s)"
+          >
+            <Pencil :size="11" />
+          </button>
+          <button
+            class="hidden p-0.5 hover:text-[var(--danger)] group-hover:block"
+            style="color: var(--muted)"
+            title="删除会话"
+            @click.stop="emit('removeSession', s.id)"
+          >
+            <X :size="12" />
+          </button>
+        </template>
       </div>
     </div>
 
@@ -287,7 +379,7 @@ function commitEdit() {
     </div>
 
     <div class="flex items-center justify-between px-4 pb-3 pt-2">
-      <span class="text-[11px]" style="color: var(--muted)">v3.0.9 · Rust</span>
+      <span class="text-[11px]" style="color: var(--muted)">v3.0.10 · Rust</span>
       <div class="flex items-center gap-2">
         <button
           class="flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-[var(--hover)]"

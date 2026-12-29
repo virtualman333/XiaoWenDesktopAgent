@@ -466,6 +466,28 @@ function selectSession(id: string) {
   persistSoon()
 }
 
+function renameSession(id: string, title: string) {
+  const s = allSessions.value.find((x) => x.id === id)
+  if (!s) return
+  s.title = title.trim()
+  s.updatedAt = Date.now()
+  persistSoon()
+  status.value = `已重命名为「${s.title}」`
+}
+
+async function setPrimaryWorkspaceDir(dir: string) {
+  const ws = workspaces.value.find((w) => w.id === activeWorkspaceId.value)
+  if (!ws) return
+  const prepared = await api.prepareWorkspaceDir(dir.trim() || null).catch((e) => {
+    status.value = String(e)
+    return ''
+  })
+  if (!prepared) return
+  ws.dirs = [prepared, ...ws.dirs.filter((d) => d !== prepared)]
+  persistSoon()
+  status.value = `已设置工作目录：${prepared}`
+}
+
 function removeSession(id: string) {
   if (queue.value.some((t) => t.sessionId === id) || activeTask.value?.sessionId === id) {
     status.value = '该会话有队列任务，无法删除'
@@ -801,6 +823,8 @@ function removeAttachment(idx: number) {
       @create-workspace="createWorkspace"
       @rename-workspace="renameWorkspace"
       @delete-workspace="deleteWorkspace"
+      @set-workspace-dir="setPrimaryWorkspaceDir"
+      @rename-session="renameSession"
       @new-session="newSession"
       @select="selectSession"
       @remove-session="removeSession"
@@ -840,6 +864,7 @@ function removeAttachment(idx: number) {
       @open-link="onOpenLink"
       @feedback="onFeedback"
       @execute-plan="executePlan"
+      @rename-session="renameSession"
       @todo-toggle="onTodoToggle"
       @todo-clear="onTodoClear"
       @toggle-theme="dark = !dark"
