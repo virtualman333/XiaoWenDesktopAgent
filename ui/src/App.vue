@@ -30,6 +30,7 @@ import {
 } from './queue'
 import { checkForUpdate, decideUpdate } from './update'
 import { sortModels } from './models'
+import { buildToolStep, finalizeStepText } from './processSteps'
 import type { Update } from '@tauri-apps/plugin-updater'
 import type {
   Bootstrap,
@@ -71,27 +72,6 @@ function appendProcess(
   if (msg.process.length > 60) msg.process.splice(0, msg.process.length - 60)
 }
 
-function shortPath(s: string): string {
-  return s.replace(/\\/g, '/').split('/').filter(Boolean).slice(-2).join('/')
-}
-
-function toolStepLabel(name: string, ok: boolean, summary?: string): string {
-  const tail = summary ? ` ${shortPath(summary).slice(0, 80)}` : ''
-  const verb = ok ? '已' : '未能'
-  switch (name) {
-    case 'read_file': return `${verb}读取${tail}`
-    case 'write_file': return `${verb}写入${tail}`
-    case 'edit_file': return `${verb}编辑${tail}`
-    case 'list_dir': return `${verb}列目录${tail}`
-    case 'search_files': return `${verb}搜索${tail}`
-    case 'exec_command': return `${verb}执行命令${ok && summary ? `：${summary.slice(0, 80)}` : ''}`
-    case 'screenshot': return `${verb}截屏`
-    case 'get_system_info': return `${verb}获取系统信息`
-    case 'todo_write': return `${verb}更新任务清单`
-    case 'todo_read': return `${verb}读取任务清单`
-    default: return `${verb}执行 ${name}`
-  }
-}
 const DEFAULT_WORKSPACE: Workspace = { id: 'default', name: '默认空间', dirs: [] }
 const makeSession = (workspaceId: string): ChatSession => ({
   id: uid(),
@@ -339,10 +319,9 @@ onMounted(async () => {
         (x) => !(x.taskId === p.taskId && x.callId === p.callId),
       )
       toolRequests.value.push(p)
-      appendProcess(p.taskId, {
-        kind: 'tool',
-        text: `调用 ${p.name}${p.summary ? `：${shortPath(p.summary).slice(0, 80)}` : ''}`,
-      })
+      const step = buildToolStep(p.name, p.summary, p.arguments, undefined, undefined, p.callId)
+      finalizeStepText(step)
+      appendProcess(p.taskId, step)
       status.value = `等待工具确认：${p.name}`
     }),
     onToolResult((p) => {
@@ -352,12 +331,26 @@ onMounted(async () => {
       toolRequests.value = toolRequests.value.filter(
         (x) => !(x.taskId === p.taskId && x.callId === p.callId),
       )
-      appendProcess(p.taskId, {
-        kind: 'tool',
-        text: toolStepLabel(p.name, p.ok, req?.summary),
-        ok: p.ok,
-        detail: p.ok ? undefined : p.output.slice(0, 160),
-      })
+      const msg = messageForTask(p.taskId)
+      const prev = msg?.process?.find((s) => s.callId === p.callId && s.kind === 'tool')
+      const step = buildToolStep(
+        p.name,
+        req?.summary ?? prev?.summary,
+        undefined,
+        p.ok,
+        p.output,
+        p.callId,
+      )
+      if (prev) {
+        if (step.added === undefined && prev.added !== undefined) step.added = prev.added
+        if (step.removed === undefined && prev.removed !== undefined) step.removed = prev.removed
+        if (msg?.process) {
+          const idx = msg.process.indexOf(prev)
+          if (idx >= 0) msg.process.splice(idx, 1)
+        }
+      }
+      finalizeStepText(step, p.ok)
+      appendProcess(p.taskId, step)
       status.value = p.ok ? `工具完成：${p.name}` : `工具失败：${p.name}`
     }),
     onTodoUpdated((p) => {

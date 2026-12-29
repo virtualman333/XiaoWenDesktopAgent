@@ -78,6 +78,7 @@ watch(
     props.session.messages.length,
     props.session.messages.at(-1)?.text.length,
     props.session.messages.at(-1)?.process?.length,
+    props.session.messages.at(-1)?.process?.at(-1)?.text,
   ],
   async () => {
     await nextTick()

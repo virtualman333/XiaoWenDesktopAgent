@@ -14,6 +14,12 @@
   --brand: #7166f0;
   --danger: #d93025;
   --ok: #22b66b;
+  --link: #2563eb;
+  --diff-add: #16a34a;
+  --diff-del: #dc2626;
+  --step-icon: #6b7280;
+  --step-line: #e5e7eb;
+  --step-font-size: 12.5px;
   --shadow: 0 2px 12px rgba(0, 0, 0, 0.04);
   --chat-font-size: 14px;
 }
@@ -33,6 +39,11 @@
   --brand: #8b82ff;
   --danger: #f06b5e;
   --ok: #35c97e;
+  --link: #7aa2ff;
+  --diff-add: #4ade80;
+  --diff-del: #f87171;
+  --step-icon: #9ca3af;
+  --step-line: #34343b;
   --shadow: 0 2px 14px rgba(0, 0, 0, 0.25);
 }
 

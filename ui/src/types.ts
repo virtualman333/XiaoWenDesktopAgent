@@ -21,12 +21,32 @@ export interface UiChatMessage {
   text: string
 }
 
+export type StepAction =
+  | 'read'
+  | 'write'
+  | 'edit'
+  | 'list'
+  | 'search'
+  | 'run'
+  | 'screenshot'
+  | 'system'
+  | 'todo'
+  | 'status'
+  | 'done'
+
 export interface ProcessStep {
   kind: 'thinking' | 'status' | 'tool' | 'done'
   text: string
   detail?: string
   ok?: boolean
   ts: number
+  action?: StepAction
+  label?: string
+  target?: string
+  added?: number
+  removed?: number
+  callId?: string
+  summary?: string
 }
 
 export interface ChatMessageUi {
