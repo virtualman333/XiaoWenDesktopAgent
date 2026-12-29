@@ -1,23 +1,54 @@
-//! 系统托盘 + 全局热键（Tauri v2 版）。
+//! 系统托盘（Win32 原生实现）+ 全局热键。
 //!
-//! 托盘图标沿用旧版 assets/tray.png；菜单项与旧版右键菜单对齐并增强：
-//! 显示/隐藏面板、桌面宠物勾选、检查更新、语音问答、设置、退出。
-//! TrayIcon / 菜单项 / GlobalHotKeyManager 非 Send，全部在同一常驻线程创建并持有。
+//! 托盘图标、隐藏消息窗口与右键菜单全部由本模块直接通过 Shell_NotifyIconW / TrackPopupMenu 实现：
+//! 左键抬起切换主面板，右键抬起弹出菜单并直接拿到所选命令，整条点击链路不经过任何图标区域矩形查找。
+//! 托盘窗口与 GlobalHotKeyManager 非 Send，全部在同一常驻线程创建并持有，该线程自行泵送 Win32 消息。
 
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager};
 use serde_json::Value;
-use std::path::PathBuf;
-use tauri::{AppHandle, Emitter, Manager};
-use tray_icon::TrayIconEvent;
-use tray_icon::menu::{Menu, MenuItem, MenuEvent};
-use tray_icon::{Icon, TrayIconBuilder};
-
+use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager};
+use windows::core::{PCWSTR, w};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Shell::{
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
+    GetCursorPos, HICON, IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE, LoadImageW, MF_STRING, MSG,
+    PM_REMOVE, PeekMessageW, PostMessageW, RegisterClassW, RegisterWindowMessageW,
+    SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    TRACK_POPUP_MENU_FLAGS, TrackPopupMenu, TranslateMessage, WNDCLASSW, WM_APP, WM_LBUTTONUP,
+    WM_NULL, WM_RBUTTONUP, WS_OVERLAPPED,
+};
+
 use crate::core::config::{bool_of, str_of};
 
 pub struct SystemBridge {
     pub hotkey_error: Option<String>,
+}
+
+/// 托盘回调消息（lParam 为鼠标消息）。
+const WM_APP_TRAY: u32 = WM_APP + 1;
+const TRAY_UID: u32 = 1;
+const MENU_PANEL: usize = 1;
+const MENU_PET: usize = 2;
+const MENU_VOICE: usize = 3;
+const MENU_UPDATE: usize = 4;
+const MENU_SETTINGS: usize = 5;
+const MENU_QUIT: usize = 6;
+
+struct TrayCtx {
+    app: Option<AppHandle>,
+    hicon: Option<HICON>,
+    taskbar_created: u32,
+}
+
+thread_local! {
+    static TRAY: RefCell<TrayCtx> = const { RefCell::new(TrayCtx { app: None, hicon: None, taskbar_created: 0 }) };
 }
 
 impl SystemBridge {
@@ -28,52 +59,24 @@ impl SystemBridge {
     ) -> Result<Self, String> {
         let hotkey_spec = str_of(&cfg, "hotkey").to_string();
         let pet_hotkey_spec = str_of(&cfg, "petSummonHotkey").to_string();
-        let pet_enabled = bool_of(&cfg, "petEnabled", true);
 
         // 在独立常驻线程创建并持有非 Send 对象
         std::thread::spawn(move || {
-            // 菜单文案保持静态：Windows 上运行时修改菜单项会重建 HMENU，导致右击失效
-            let menu = Menu::new();
-            let i_panel = MenuItem::with_id("panel", "显示 / 隐藏面板", true, None);
-            let i_pet = MenuItem::with_id(
-                "pet",
-                if pet_enabled { "隐藏桌面宠物" } else { "显示桌面宠物" },
-                true,
-                None,
-            );
-            let i_voice = MenuItem::with_id("voice", format!("语音问答 ({hotkey_spec})"), true, None);
-            let i_update = MenuItem::with_id("update", "检查更新", true, None);
-            let i_settings = MenuItem::with_id("settings", "设置", true, None);
-            let i_quit = MenuItem::with_id("quit", "退出", true, None);
-            if let Err(e) = menu.append_items(&[
-                &i_panel, &i_pet, &i_voice, &i_update, &i_settings, &i_quit,
-            ]) {
-                crate::core::logger::error(format!("托盘菜单构建失败: {e}"));
-                return;
-            }
-
-            let icon = match load_tray_icon() {
-                Ok(i) => i,
+            TRAY.with(|t| {
+                let mut ctx = t.borrow_mut();
+                ctx.app = Some(app.clone());
+                ctx.hicon = Some(load_hicon());
+                ctx.taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+            });
+            let hwnd = match create_tray_window() {
+                Ok(h) => h,
                 Err(e) => {
-                    crate::core::logger::error(format!("托盘图标加载失败: {e}"));
+                    crate::core::logger::error(format!("托盘窗口创建失败：{e}"));
                     return;
                 }
             };
-            // 必须绑定 with_menu（Windows 的 show_menu 依赖 hpopupmenu）；
-            // 关闭 Shell 自动弹菜单，改由右击事件显式 show_menu，避免双弹
-            let tray = match TrayIconBuilder::new()
-                .with_menu(Box::new(menu))
-                .with_menu_on_right_click(false)
-                .with_icon(icon)
-                .with_tooltip("小问助手")
-                .build()
-            {
-                Ok(t) => t,
-                Err(e) => {
-                    crate::core::logger::error(format!("托盘创建失败: {e}"));
-                    return;
-                }
-            };
+            let hicon = TRAY.with(|t| t.borrow().hicon);
+            add_tray_icon(hwnd, hicon, "小问助手 · 就绪");
 
             // ---- 全局热键：注册失败只降级，不阻断启动 ----
             let manager = GlobalHotKeyManager::new().ok();
@@ -91,60 +94,17 @@ impl SystemBridge {
                 hotkey_error = Some("全局热键管理器不可用".into());
             }
             *hotkey_slot.lock().unwrap_or_else(|e| e.into_inner()) = hotkey_error.clone();
-            let _ = tray.set_tooltip(Some(match &hotkey_error {
+            add_tray_icon(hwnd, hicon, &match &hotkey_error {
                 Some(e) => format!("小问助手 · {e}"),
                 None => "小问助手 · 就绪".into(),
-            }));
+            });
+            crate::core::logger::info("托盘与全局热键已就绪");
 
-            // 所有非 Send 对象在同一线程持有并轮询三类事件
             let main_id = hotkey.id();
             let pet_id = pet_hotkey.id();
             let has_hotkey = manager.is_some();
             loop {
-                if let Ok(ev) = MenuEvent::receiver().recv_timeout(std::time::Duration::from_millis(20)) {
-                    crate::core::logger::info(format!("托盘菜单点击：{}", ev.id.as_ref()));
-                    match ev.id.as_ref() {
-                        "panel" => toggle_window(&app),
-                        "pet" => {
-                            let _ = app.emit("system-event", "toggle-pet");
-                        }
-                        "voice" => {
-                            show_window(&app);
-                            let _ = app.emit("system-event", "voice");
-                        }
-                        "update" => {
-                            show_window(&app);
-                            let _ = app.emit("system-event", "check-update");
-                        }
-                        "settings" => {
-                            show_window(&app);
-                            let _ = app.emit("system-event", "settings");
-                        }
-                        "quit" => {
-                            app.exit(0);
-                            break;
-                        }
-                        _ => {}
-                    }
-                }
-                while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
-                    match ev {
-                        TrayIconEvent::Click {
-                            button: tray_icon::MouseButton::Left,
-                            button_state: tray_icon::MouseButtonState::Up,
-                            ..
-                        } => toggle_window(&app),
-                        TrayIconEvent::Click {
-                            button: tray_icon::MouseButton::Right,
-                            button_state: tray_icon::MouseButtonState::Up,
-                            ..
-                        } => {
-                            tray.show_menu();
-                            crate::core::logger::info("托盘右键菜单已触发");
-                        }
-                        _ => {}
-                    }
-                }
+                pump_thread_messages();
                 if has_hotkey {
                     while let Ok(ev) = GlobalHotKeyEvent::receiver().try_recv() {
                         if ev.id() == main_id {
@@ -155,11 +115,185 @@ impl SystemBridge {
                         }
                     }
                 }
+                std::thread::sleep(std::time::Duration::from_millis(15));
             }
-            let _keep = (tray, manager, hotkey, pet_hotkey, i_panel, i_pet, i_voice, i_update, i_settings, i_quit);
         });
 
         Ok(Self { hotkey_error: None })
+    }
+}
+
+fn tray_app() -> Option<AppHandle> {
+    TRAY.with(|t| t.borrow().app.clone())
+}
+
+/// 泵送当前线程的全部待处理 Win32 消息，保证托盘/热键隐藏窗口的回调得以执行。
+fn pump_thread_messages() {
+    unsafe {
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+fn create_tray_window() -> Result<HWND, String> {
+    unsafe {
+        let hinstance = GetModuleHandleW(PCWSTR::null())
+            .map(|h| HINSTANCE(h.0))
+            .unwrap_or(HINSTANCE(std::ptr::null_mut()));
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(tray_proc),
+            lpszClassName: w!("xiaowen_tray"),
+            hInstance: hinstance,
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+        CreateWindowExW(
+            Default::default(),
+            w!("xiaowen_tray"),
+            w!(""),
+            WS_OVERLAPPED,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(hinstance),
+            None,
+        )
+        .map_err(|e| e.to_string())
+    }
+}
+
+fn tray_nid(hwnd: HWND, hicon: Option<HICON>, tooltip: &str) -> NOTIFYICONDATAW {
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: TRAY_UID,
+        uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+        uCallbackMessage: WM_APP_TRAY,
+        ..Default::default()
+    };
+    if let Some(h) = hicon {
+        nid.hIcon = h;
+    }
+    let tip: Vec<u16> = tooltip.encode_utf16().take(127).collect();
+    for (i, c) in tip.iter().enumerate() {
+        nid.szTip[i] = *c;
+    }
+    nid
+}
+
+fn add_tray_icon(hwnd: HWND, hicon: Option<HICON>, tooltip: &str) {
+    let nid = tray_nid(hwnd, hicon, tooltip);
+    unsafe {
+        if !Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
+            // 已存在时改为更新（同一 (hWnd, uID) 重复 ADD 会被拒绝）
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+        }
+    }
+}
+
+unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let taskbar_created = TRAY.with(|t| t.borrow().taskbar_created);
+    match msg {
+        WM_APP_TRAY => {
+            let mouse = lparam.0 as u32;
+            if mouse == WM_LBUTTONUP {
+                if let Some(app) = tray_app() {
+                    toggle_window(&app);
+                }
+                return LRESULT(0);
+            }
+            if mouse == WM_RBUTTONUP {
+                let app = tray_app();
+                if let Some(app) = app {
+                    show_menu(hwnd, &app);
+                }
+                return LRESULT(0);
+            }
+        }
+        m if m == taskbar_created && taskbar_created != 0 => {
+            // 资源管理器重启后托盘图标会被清空，需要重新注册
+            let hicon = TRAY.with(|t| t.borrow().hicon);
+            add_tray_icon(hwnd, hicon, "小问助手 · 就绪");
+            return LRESULT(0);
+        }
+        _ => {}
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// 弹出托盘右键菜单：TrackPopupMenu 直接返回所选命令 id。
+fn show_menu(hwnd: HWND, app: &AppHandle) {
+    let Some(hmenu) = (unsafe { CreatePopupMenu() }).ok() else {
+        crate::core::logger::error("托盘菜单创建失败");
+        return;
+    };
+    let pet_enabled = app
+        .try_state::<crate::commands::AppState>()
+        .map(|s| bool_of(&s.cfg.lock().unwrap_or_else(|e| e.into_inner()), "petEnabled", true))
+        .unwrap_or(true);
+    let hotkey = app
+        .try_state::<crate::commands::AppState>()
+        .map(|s| str_of(&s.cfg.lock().unwrap_or_else(|e| e.into_inner()), "hotkey").to_string())
+        .unwrap_or_default();
+    let items: [(usize, String); 6] = [
+        (MENU_PANEL, "显示 / 隐藏面板".into()),
+        (MENU_PET, if pet_enabled { "隐藏桌面宠物" } else { "显示桌面宠物" }.into()),
+        (MENU_VOICE, format!("语音问答 ({hotkey})")),
+        (MENU_UPDATE, "检查更新".into()),
+        (MENU_SETTINGS, "设置".into()),
+        (MENU_QUIT, "退出".into()),
+    ];
+    for (id, text) in &items {
+        let label: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+        unsafe {
+            let _ = AppendMenuW(hmenu, MF_STRING, *id, PCWSTR(label.as_ptr()));
+        }
+    }
+    let mut pt = POINT::default();
+    let chosen = unsafe {
+        let _ = GetCursorPos(&mut pt);
+        // 先把隐藏窗口置前，菜单才能在点击外部时自动关闭
+        let _ = SetForegroundWindow(hwnd);
+        let flags: TRACK_POPUP_MENU_FLAGS =
+            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_LEFTALIGN;
+        let picked = TrackPopupMenu(hmenu, flags, pt.x, pt.y, None, hwnd, None).0 as usize;
+        let _ = DestroyMenu(hmenu);
+        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+        picked
+    };
+    if chosen != 0 {
+        handle_menu_action(app, chosen);
+    }
+}
+
+/// 托盘菜单点击分发。
+fn handle_menu_action(app: &AppHandle, id: usize) {
+    crate::core::logger::info(format!("托盘菜单点击：{id}"));
+    match id {
+        MENU_PANEL => toggle_window(app),
+        MENU_PET => {
+            let _ = app.emit("system-event", "toggle-pet");
+        }
+        MENU_VOICE => {
+            show_window(app);
+            let _ = app.emit("system-event", "voice");
+        }
+        MENU_UPDATE => {
+            show_window(app);
+            let _ = app.emit("system-event", "check-update");
+        }
+        MENU_SETTINGS => {
+            show_window(app);
+            let _ = app.emit("system-event", "settings");
+        }
+        MENU_QUIT => app.exit(0),
+        _ => {}
     }
 }
 
@@ -182,56 +316,28 @@ fn show_window(app: &AppHandle) {
     }
 }
 
-/// 内嵌多尺寸 ICO：安装版目录无 assets/ 时也能显示完整 LOGO
+/// 内嵌多尺寸 ICO：安装版目录无 assets/ 时也能显示完整 LOGO。
 const EMBEDDED_ICO: &[u8] = include_bytes!("../../assets/icon.ico");
 
-fn load_tray_icon() -> Result<Icon, String> {
-    for p in candidate_icon_paths() {
-        if p.is_file()
-            && let Ok(icon) = Icon::from_path(&p, None)
-        {
-            return Ok(icon);
-        }
-    }
+/// 按系统默认图标尺寸加载内嵌 ICO（写入临时文件后 LoadImage，加载完成后立即删除）。
+fn load_hicon() -> HICON {
     let tmp = std::env::temp_dir().join(format!("xiaowen-tray-{}.ico", std::process::id()));
-    if std::fs::write(&tmp, EMBEDDED_ICO).is_ok()
-        && let Ok(icon) = Icon::from_path(&tmp, None)
-    {
-        let _ = std::fs::remove_file(&tmp);
-        return Ok(icon);
-    }
-    // 兜底：16x16 紫色圆点（品牌色 #7166F0），保证托盘永远有图标
-    let mut rgba = Vec::with_capacity(16 * 16 * 4);
-    for y in 0..16 {
-        for x in 0..16 {
-            let dx = x as f32 - 7.5;
-            let dy = y as f32 - 7.5;
-            let inside = dx * dx + dy * dy <= 56.0;
-            rgba.extend_from_slice(if inside {
-                &[0x71, 0x66, 0xF0, 0xFF]
-            } else {
-                &[0, 0, 0, 0]
-            });
+    let hicon = std::fs::write(&tmp, EMBEDDED_ICO)
+        .map_err(|e| e.to_string())
+        .and_then(|_| {
+            let path: Vec<u16> = tmp.to_string_lossy().encode_utf16().chain(Some(0)).collect();
+            unsafe { LoadImageW(None, PCWSTR(path.as_ptr()), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE) }
+                .map(|h| HICON(h.0))
+                .map_err(|e| e.to_string())
+        });
+    let _ = std::fs::remove_file(&tmp);
+    match hicon {
+        Ok(h) => h,
+        Err(e) => {
+            crate::core::logger::error(format!("托盘图标加载失败：{e}"));
+            HICON::default()
         }
     }
-    Icon::from_rgba(rgba, 16, 16).map_err(|e| e.to_string())
-}
-
-fn candidate_icon_paths() -> Vec<PathBuf> {
-    let mut list = Vec::new();
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        // 优先多尺寸 ICO：Windows 托盘按 DPI 自动挑 16/24/32，比单张 PNG 清晰
-        list.push(dir.join("assets").join("icon.ico"));
-        list.push(dir.join("icon.ico"));
-        list.push(dir.join("assets").join("tray.png"));
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        list.push(cwd.join("assets").join("icon.ico"));
-        list.push(cwd.join("assets").join("tray.png"));
-    }
-    list
 }
 
 /// 解析 Electron 风格快捷键字符串，解析失败回退 Alt+Space。
@@ -298,5 +404,14 @@ mod tests {
         assert_eq!(hk2.key, Code::KeyA);
         assert!(parse_hotkey_strict("???").is_none());
         assert_eq!(parse_hotkey("???").key, Code::Space);
+    }
+
+    #[test]
+    fn tray_tooltip_is_bounded_and_terminated() {
+        let nid = tray_nid(HWND::default(), None, &"提示".repeat(100));
+        assert_eq!(nid.uID, TRAY_UID);
+        assert_eq!(nid.uCallbackMessage, WM_APP_TRAY);
+        assert_eq!(nid.szTip[127], 0);
+        assert_eq!(nid.szTip[0], '提' as u16);
     }
 }

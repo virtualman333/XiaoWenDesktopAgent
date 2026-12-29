@@ -759,26 +759,70 @@ where
     F: FnMut(&str) + Send,
     G: FnMut(usize) + Send,
 {
-    let started_at = crate::core::memory::now_secs();
     let mut empty_retries = 0usize;
+    // 本任务内模型成功写入清单的次数：<=1 视为「只建清单、不维护」，由宿主自动推进
+    let mut todo_writes = 0usize;
     for turn in 0..max_turns {
         if cancel.load(Ordering::Relaxed) {
             return (false, "已停止".into());
         }
+        let folded = compact_messages(&mut messages, CONTEXT_BUDGET_CHARS, CONTEXT_KEEP_RECENT_TOOLS);
+        if folded > 0 {
+            crate::core::logger::info(format!("上下文超预算，已折叠 {folded} 条早期工具输出"));
+        }
         let mut deltas: Vec<ToolCallDelta> = Vec::new();
-        let res = llm::stream_chat_with_tools(
-            base,
-            api_key,
-            model,
-            &messages,
-            tools::tools_schema(),
-            callbacks,
-            &mut |d| deltas.extend(d),
-            Arc::clone(&cancel),
-            idle,
-        )
-        .await;
-        let text = match res {
+        let mut attempt = 0usize;
+        let outcome = loop {
+            deltas.clear();
+            // 仅在本次尝试尚未向界面输出正文时才允许重试，避免重试造成正文重复
+            let emitted = Arc::new(AtomicBool::new(false));
+            let mut turn_cb = ChatCallbacks {
+                on_delta: {
+                    let flag = Arc::clone(&emitted);
+                    let inner = &mut callbacks.on_delta;
+                    move |d: &str| {
+                        flag.store(true, Ordering::Relaxed);
+                        inner(d);
+                    }
+                },
+                on_reasoning: &mut callbacks.on_reasoning,
+            };
+            match llm::stream_chat_with_tools(
+                base,
+                api_key,
+                model,
+                &messages,
+                tools::tools_schema(),
+                &mut turn_cb,
+                &mut |d| deltas.extend(d),
+                Arc::clone(&cancel),
+                idle,
+            )
+            .await
+            {
+                Ok(t) => break Ok(t),
+                Err(e) => {
+                    let retryable = !cancel.load(Ordering::Relaxed)
+                        && is_transient_llm_error(&e)
+                        && !emitted.load(Ordering::Relaxed)
+                        && attempt < LLM_RETRY_MAX;
+                    if !retryable {
+                        break Err(e);
+                    }
+                    attempt += 1;
+                    let _ = app.emit(
+                        "agent-status",
+                        AgentStatusPayload {
+                            session_id: sid.to_string(),
+                            task_id: tid.to_string(),
+                            text: format!("网络波动，正在重试（{attempt}/{LLM_RETRY_MAX}）"),
+                        },
+                    );
+                    tokio::time::sleep(Duration::from_secs(LLM_RETRY_DELAYS_SECS[attempt - 1])).await;
+                }
+            }
+        };
+        let text = match outcome {
             Ok(t) => t,
             Err(e) => return (false, e),
         };
@@ -790,11 +834,9 @@ where
             calls.len()
         ));
         if calls.is_empty() {
-            // 仅当本次任务写过 TODO 且模型返回空响应时自动续跑，正常最终答复直接交付
+            // 模型建过清单却返回空正文时自动续跑；正常最终答复直接交付并把清单收尾
             let todo = crate::core::todo::load();
-            if let Some(next) =
-                should_retry_empty_agent_turn(&text, started_at, empty_retries, &todo)
-            {
+            if let Some(next) = should_retry_empty_agent_turn(&text, todo_writes, empty_retries, &todo) {
                 empty_retries += 1;
                 messages.push(json!({
                     "role": "assistant",
@@ -812,10 +854,12 @@ where
             if text.trim().is_empty() {
                 return (false, "模型返回了空响应，请重试或切换模型".into());
             }
-            finalize_todos(app);
+            complete_todos(app, false);
             return (true, text);
         }
         empty_retries = 0;
+        let mut turn_tool_ok = false;
+        let mut turn_todo_write = false;
 
         messages.push(json!({
             "role": "assistant",
@@ -880,17 +924,10 @@ where
                 true
             };
 
-            // 模型忘记标 in_progress 时，首个工具执行自动把第一个 pending 步骤置为进行中
-            if call.name != "todo_write" && call.name != "todo_read" {
-                let mut t = crate::core::todo::load();
-                if !t.items.iter().any(|i| i.status == "in_progress")
-                    && let Some(first) = t.items.iter_mut().find(|i| i.status == "pending")
-                {
-                    first.status = "in_progress".into();
-                    t.updated_at = crate::core::memory::now_secs();
-                    let _ = crate::core::todo::save(&t);
-                    let _ = app.emit("todo-updated", t);
-                }
+            let is_todo_tool = matches!(call.name.as_str(), "todo_write" | "todo_read");
+            // 模型忘记标 in_progress 时，工具执行前自动把第一个 pending 步骤置为进行中
+            if !is_todo_tool {
+                start_first_pending_todo(app);
             }
             let (ok, output) = if approved {
                 match tools::execute_tool_with_dirs(&call.name, &call.arguments, &workspace_dirs).await {
@@ -900,9 +937,12 @@ where
             } else {
                 (false, "用户拒绝执行该工具".into())
             };
-            // 模型未主动维护 TODO 时，成功执行工具后自动推进清单（完成当前步、开启下一步）
-            if ok && !matches!(call.name.as_str(), "todo_write" | "todo_read") {
-                advance_todos_if_unmanaged(app, started_at);
+            if ok && is_todo_tool && call.name == "todo_write" {
+                todo_writes += 1;
+                turn_todo_write = true;
+            }
+            if ok && !is_todo_tool {
+                turn_tool_ok = true;
             }
             let preview: String = output.chars().take(1200).collect();
             let _ = app.emit(
@@ -929,6 +969,12 @@ where
             );
             messages.push(json!({ "role": "tool", "tool_call_id": call.id, "content": preview }));
         }
+        // 模型只建清单不维护时，按「一轮工具 = 推进一步」由宿主推进（完成当前步、开启下一步）
+        if turn_tool_ok && !turn_todo_write && todo_writes <= 1 {
+            advance_todos(app);
+        }
+        // 把最新清单快照附在本轮最后一条工具结果后，提醒模型自行维护状态
+        attach_todo_snapshot(&mut messages, &crate::core::todo::load());
     }
     // 轮次耗尽时先做一次不带工具的收尾总结，尽量交付阶段结论而非直接报错
     messages.push(json!({
@@ -953,32 +999,107 @@ where
     .await
     {
         Ok(t) if !t.trim().is_empty() => {
-            finalize_todos(app);
+            complete_todos(app, false);
             (true, t)
         }
         _ => (false, max_turns_exhausted_message().into()),
     }
 }
 
-/// 空回复续跑条件：本次任务更新过 TODO、仍有未完成步骤、模型正文为空、重试未超上限。
+/// 单轮请求的最大重试次数与对应间隔（秒）：网络抖动、网关 5xx、限流时自动续上。
+const LLM_RETRY_MAX: usize = 2;
+const LLM_RETRY_DELAYS_SECS: [u64; LLM_RETRY_MAX] = [2, 5];
+
+/// 上下文体积上限（字符）：超出后折叠最早的工具输出，避免长任务撞上模型上下文窗口。
+const CONTEXT_BUDGET_CHARS: usize = 160_000;
+/// 最近 N 条工具输出保持原样，更早的才参与折叠。
+const CONTEXT_KEEP_RECENT_TOOLS: usize = 12;
+const FOLDED_PREFIX: &str = "[早期工具输出已折叠] ";
+
+/// 瞬时错误判定：空闲超时、连接层失败、网关 5xx 与限流可重试；参数与鉴权错误不重试。
+fn is_transient_llm_error(err: &str) -> bool {
+    err.starts_with("请求超时")
+        || err.starts_with("HTTP 5")
+        || err.starts_with("HTTP 429")
+        || err.contains("error sending request")
+        || err.contains("connection")
+        || err.contains("timed out")
+        || err.contains("连接不上")
+}
+
+/// 统计消息正文总字符数。
+fn messages_chars(messages: &[Value]) -> usize {
+    messages
+        .iter()
+        .map(|m| match &m["content"] {
+            Value::String(s) => s.chars().count(),
+            Value::Array(arr) => arr
+                .iter()
+                .map(|p| p["text"].as_str().map(|t| t.chars().count()).unwrap_or(0))
+                .sum(),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// 上下文超预算时把最早的工具输出折叠为「首 200 字 + 折叠标记」，
+/// tool_calls 与 tool 消息的配对关系保持不变；返回折叠条数。
+fn compact_messages(messages: &mut [Value], budget: usize, keep_recent: usize) -> usize {
+    if messages_chars(messages) <= budget {
+        return 0;
+    }
+    let tool_idx: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m["role"] == "tool")
+        .map(|(i, _)| i)
+        .collect();
+    let foldable = tool_idx.len().saturating_sub(keep_recent);
+    let mut folded = 0;
+    for &i in &tool_idx[..foldable] {
+        if messages_chars(messages) <= budget {
+            break;
+        }
+        let Some(s) = messages[i]["content"].as_str() else { continue };
+        if s.starts_with(FOLDED_PREFIX) {
+            continue;
+        }
+        let head: String = s.chars().take(200).collect();
+        messages[i]["content"] = Value::String(format!("{FOLDED_PREFIX}{head}"));
+        folded += 1;
+    }
+    folded
+}
+
+/// 空回复续跑条件：模型建过清单、仍有未完成步骤、正文为空、重试未超上限。
 fn should_retry_empty_agent_turn<'a>(
     text: &str,
-    started_at: u64,
+    todo_writes: usize,
     empty_retries: usize,
     todo: &'a crate::core::todo::TodoState,
 ) -> Option<&'a crate::core::todo::TodoItem> {
-    if !text.trim().is_empty() || empty_retries >= 2 || todo.updated_at < started_at {
+    if !text.trim().is_empty() || empty_retries >= 2 || todo_writes == 0 {
         return None;
     }
     todo.items.iter().find(|i| i.status != "completed")
 }
 
-/// 仅当模型本轮未主动维护 TODO 时，替代它推进清单：完成当前步、开启下一步。
-fn advance_todos_if_unmanaged(app: &AppHandle, started_at: u64) {
+/// 清单里没有进行中步骤时，把第一个 pending 置为 in_progress。
+fn start_first_pending_todo(app: &AppHandle) {
     let mut t = crate::core::todo::load();
-    if t.updated_at >= started_at || t.items.is_empty() {
+    if t.items.iter().any(|i| i.status == "in_progress") {
         return;
     }
+    let Some(first) = t.items.iter_mut().find(|i| i.status == "pending") else {
+        return;
+    };
+    first.status = "in_progress".into();
+    save_and_emit_todos(app, &mut t);
+}
+
+/// 宿主代为推进：完成当前 in_progress，并把下一个 pending 置为 in_progress。
+fn advance_todos(app: &AppHandle) {
+    let mut t = crate::core::todo::load();
     let mut changed = false;
     if let Some(cur) = t.items.iter_mut().find(|i| i.status == "in_progress") {
         cur.status = "completed".into();
@@ -989,27 +1110,59 @@ fn advance_todos_if_unmanaged(app: &AppHandle, started_at: u64) {
         changed = true;
     }
     if changed {
-        t.updated_at = crate::core::memory::now_secs();
-        let _ = crate::core::todo::save(&t);
-        let _ = app.emit("todo-updated", t);
+        save_and_emit_todos(app, &mut t);
     }
 }
 
-/// 任务收尾时兜底：把残留 in_progress 标为 completed，不让 UI 永远转圈。
-fn finalize_todos(app: &AppHandle) {
+/// 任务收尾：`all` 为 true 时把全部未完成项标为 completed（模型已给出最终答复），
+/// 为 false 时只收掉残留的 in_progress（轮次耗尽的阶段性收尾）。
+fn complete_todos(app: &AppHandle, all: bool) {
     let mut t = crate::core::todo::load();
     let mut changed = false;
     for item in &mut t.items {
-        if item.status == "in_progress" {
+        if item.status == "in_progress" || (all && item.status == "pending") {
             item.status = "completed".into();
             changed = true;
         }
     }
     if changed {
-        t.updated_at = crate::core::memory::now_secs();
-        let _ = crate::core::todo::save(&t);
-        let _ = app.emit("todo-updated", t);
+        save_and_emit_todos(app, &mut t);
     }
+}
+
+fn save_and_emit_todos(app: &AppHandle, state: &mut crate::core::todo::TodoState) {
+    state.updated_at = crate::core::memory::now_secs();
+    let _ = crate::core::todo::save(state);
+    let _ = app.emit("todo-updated", state.clone());
+}
+
+/// 把清单快照附到本轮最后一条工具结果末尾；清单为空时不附加。
+fn attach_todo_snapshot(messages: &mut [Value], todo: &crate::core::todo::TodoState) {
+    let Some(snapshot) = todo_snapshot_text(todo) else {
+        return;
+    };
+    let Some(last_tool) = messages.iter_mut().rev().find(|m| m["role"] == "tool") else {
+        return;
+    };
+    let Some(content) = last_tool["content"].as_str() else {
+        return;
+    };
+    last_tool["content"] = Value::String(format!("{content}\n\n{snapshot}"));
+}
+
+/// 清单快照文本：带状态的编号列表 + 维护提醒。
+fn todo_snapshot_text(todo: &crate::core::todo::TodoState) -> Option<String> {
+    if todo.items.is_empty() {
+        return None;
+    }
+    let mut s = String::from("<todo>\n");
+    for (i, item) in todo.items.iter().enumerate() {
+        s.push_str(&format!("{}. [{}] {}\n", i + 1, item.status, item.text));
+    }
+    s.push_str(
+        "</todo>\n若刚完成的步骤已经结束，立即调用 todo_write 更新清单状态；全部完成则把所有项标为 completed。",
+    );
+    Some(s)
 }
 
 fn max_turns_exhausted_message() -> &'static str {
@@ -1131,9 +1284,70 @@ mod tests {
             plan: String::new(),
             updated_at: 100,
         };
-        assert!(should_retry_empty_agent_turn("", 100, 0, &todo).is_some());
-        assert!(should_retry_empty_agent_turn("已完成任务", 100, 0, &todo).is_none());
-        assert!(should_retry_empty_agent_turn("", 101, 0, &todo).is_none());
-        assert!(should_retry_empty_agent_turn("", 100, 2, &todo).is_none());
+        assert!(should_retry_empty_agent_turn("", 1, 0, &todo).is_some());
+        assert!(should_retry_empty_agent_turn("已完成任务", 1, 0, &todo).is_none());
+        assert!(should_retry_empty_agent_turn("", 0, 0, &todo).is_none());
+        assert!(should_retry_empty_agent_turn("", 1, 2, &todo).is_none());
+    }
+
+    #[test]
+    fn transient_errors_are_retried_but_config_errors_are_not() {
+        assert!(is_transient_llm_error("请求超时：180 秒没有收到新数据"));
+        assert!(is_transient_llm_error("HTTP 502 Bad Gateway · upstream"));
+        assert!(is_transient_llm_error("HTTP 429 Too Many Requests · rate limit"));
+        assert!(!is_transient_llm_error("HTTP 401 Unauthorized · bad key"));
+        assert!(!is_transient_llm_error("已停止"));
+        assert!(!is_transient_llm_error("HTTP 400 Bad Request · invalid arguments"));
+    }
+
+    #[test]
+    fn compaction_folds_oldest_tool_outputs_and_keeps_recent_intact() {
+        let big = "x".repeat(5000);
+        let mut messages = vec![
+            json!({ "role": "system", "content": "sys" }),
+            json!({ "role": "assistant", "content": null, "tool_calls": [{ "id": "c1", "type": "function", "function": { "name": "read_file", "arguments": "{}" } }] }),
+            json!({ "role": "tool", "tool_call_id": "c1", "content": big }),
+            json!({ "role": "assistant", "content": null, "tool_calls": [{ "id": "c2", "type": "function", "function": { "name": "read_file", "arguments": "{}" } }] }),
+            json!({ "role": "tool", "tool_call_id": "c2", "content": "recent output" }),
+        ];
+        // 预算刚好容不下第一条大输出：只折叠最早的一条，最近一条原样保留
+        let budget = messages_chars(&messages) - 4000;
+        let folded = compact_messages(&mut messages, budget, 1);
+        assert_eq!(folded, 1);
+        assert!(messages[2]["content"].as_str().unwrap().starts_with(FOLDED_PREFIX));
+        assert_eq!(messages[4]["content"], "recent output");
+        assert!(messages_chars(&messages) <= budget);
+        // 已折叠过的消息不会被重复计数
+        assert_eq!(compact_messages(&mut messages, 1, 1), 0);
+    }
+
+    #[test]
+    fn todo_snapshot_attaches_to_last_tool_message_only() {
+        use crate::core::todo::{TodoItem, TodoState};
+        let todo = TodoState {
+            items: vec![
+                TodoItem { id: "t1".into(), text: "读取配置".into(), status: "completed".into() },
+                TodoItem { id: "t2".into(), text: "修复托盘".into(), status: "in_progress".into() },
+                TodoItem { id: "t3".into(), text: "打包验收".into(), status: "pending".into() },
+            ],
+            plan: String::new(),
+            updated_at: 0,
+        };
+        let mut messages = vec![
+            json!({ "role": "tool", "tool_call_id": "c1", "content": "out-1" }),
+            json!({ "role": "tool", "tool_call_id": "c2", "content": "out-2" }),
+        ];
+        attach_todo_snapshot(&mut messages, &todo);
+        assert_eq!(messages[0]["content"], "out-1");
+        let attached = messages[1]["content"].as_str().unwrap();
+        assert!(attached.starts_with("out-2\n\n<todo>\n"));
+        assert!(attached.contains("1. [completed] 读取配置"));
+        assert!(attached.contains("2. [in_progress] 修复托盘"));
+        assert!(attached.contains("3. [pending] 打包验收"));
+        assert!(attached.contains("todo_write"));
+
+        let mut empty = vec![json!({ "role": "tool", "tool_call_id": "c1", "content": "out-1" })];
+        attach_todo_snapshot(&mut empty, &TodoState::default());
+        assert_eq!(empty[0]["content"], "out-1");
     }
 }

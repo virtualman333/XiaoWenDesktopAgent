@@ -273,7 +273,7 @@ async function save() {
           <span>{{ c.label }}</span>
         </button>
 
-        <div class="mt-auto px-1 text-[11px]" style="color: var(--muted)">v3.0.4 · Rust</div>
+        <div class="mt-auto px-1 text-[11px]" style="color: var(--muted)">v3.0.5 · Rust</div>
       </aside>
 
       <!-- 右侧内容 -->
@@ -721,7 +721,7 @@ async function save() {
               </div>
               <div class="flex items-center justify-between text-[12px]">
                 <span style="color: var(--muted)">版本</span>
-                <span>v3.0.4 · Rust / Tauri v2</span>
+                <span>v3.0.5 · Rust / Tauri v2</span>
               </div>
             </div>
           </template>

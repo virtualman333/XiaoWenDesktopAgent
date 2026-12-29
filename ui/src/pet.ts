@@ -1,5 +1,5 @@
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
-import { getCurrentWindow, LogicalPosition, LogicalSize } from '@tauri-apps/api/window'
+import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window'
 import { emit } from '@tauri-apps/api/event'
 import { api } from './api'
 import petUrl from './assets/pet.png'
@@ -85,41 +85,33 @@ menu.addEventListener('click', async (e) => {
   }
 })
 
-// 自实现拖拽：不依赖 data-tauri-drag-region，透明无边框窗口上稳定可用
-let dragging = false
-let moved = false
-let startX = 0
-let startY = 0
-let baseX = 0
-let baseY = 0
+// 点击与拖拽：按下后移动超过阈值才交给系统拖拽（startDragging），
+// 原地按下再松开视为点击；光标快速移动时由系统接管，窗口不会跟丢
+let pressed = false
+let dragStarted = false
+let downX = 0
+let downY = 0
+const DRAG_THRESHOLD = 4
 
-stage.addEventListener('mousedown', async (e) => {
+stage.addEventListener('mousedown', (e) => {
   if (e.button !== 0) return
-  dragging = true
-  moved = false
-  startX = e.screenX
-  startY = e.screenY
-  const pos = await getCurrentWindow().outerPosition().catch(() => null)
-  baseX = pos?.x ?? 0
-  baseY = pos?.y ?? 0
+  pressed = true
+  dragStarted = false
+  downX = e.screenX
+  downY = e.screenY
 })
 
-window.addEventListener('mousemove', (e) => {
-  if (!dragging) return
-  const dx = e.screenX - startX
-  const dy = e.screenY - startY
-  if (!moved && Math.hypot(dx, dy) < 4) return
-  moved = true
-  const ratio = window.devicePixelRatio || 1
-  void getCurrentWindow()
-    .setPosition(new LogicalPosition(baseX / ratio + dx / ratio, baseY / ratio + dy / ratio))
-    .catch(() => {})
+stage.addEventListener('mousemove', (e) => {
+  if (!pressed || dragStarted) return
+  if (Math.hypot(e.screenX - downX, e.screenY - downY) < DRAG_THRESHOLD) return
+  dragStarted = true
+  void getCurrentWindow().startDragging()
 })
 
 window.addEventListener('mouseup', async () => {
-  if (!dragging) return
-  dragging = false
-  if (moved) return
+  if (!pressed) return
+  pressed = false
+  if (dragStarted) return
   const main = await WebviewWindow.getByLabel('main')
   await main?.show()
   await main?.setFocus()
