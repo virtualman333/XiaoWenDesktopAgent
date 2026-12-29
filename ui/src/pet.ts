@@ -1,36 +1,16 @@
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
-import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window'
+import { getCurrentWindow, LogicalPosition, LogicalSize } from '@tauri-apps/api/window'
 import { emit } from '@tauri-apps/api/event'
 import { api } from './api'
+import petUrl from './assets/pet.png'
 import './pet.css'
 
 const root = document.getElementById('pet')!
 void api.petLoaded().catch(() => {})
 
-const PENGUIN_SVG = `
-<svg viewBox="0 0 140 140" xmlns="http://www.w3.org/2000/svg" class="penguin" id="penguin">
-  <ellipse cx="70" cy="128" rx="34" ry="7" fill="rgba(0,0,0,0.12)" />
-  <ellipse cx="48" cy="124" rx="14" ry="8" fill="#F5A623" />
-  <ellipse cx="92" cy="124" rx="14" ry="8" fill="#F5A623" />
-  <ellipse cx="70" cy="76" rx="45" ry="52" fill="#2C3345" />
-  <ellipse cx="70" cy="86" rx="33" ry="39" fill="#FFFFFF" />
-  <ellipse cx="70" cy="38" rx="35" ry="31" fill="#2C3345" />
-  <ellipse class="eye" cx="57" cy="38" rx="5" ry="6" fill="#FFFFFF" />
-  <ellipse class="eye" cx="83" cy="38" rx="5" ry="6" fill="#FFFFFF" />
-  <circle cx="58" cy="39" r="2.6" fill="#1F2430" />
-  <circle cx="84" cy="39" r="2.6" fill="#1F2430" />
-  <path d="M63 49 L70 56 L77 49 Z" fill="#F5A623" />
-  <path d="M36 64 Q70 76 104 64 L101 75 Q70 87 39 75 Z" fill="#7166F0" />
-  <circle cx="70" cy="74" r="9" fill="#FFFFFF" />
-  <text x="70" y="78" text-anchor="middle" font-size="10" font-weight="700" fill="#7166F0">问</text>
-  <ellipse cx="31" cy="82" rx="8" ry="19" transform="rotate(18 31 82)" fill="#2C3345" />
-  <ellipse cx="109" cy="82" rx="8" ry="19" transform="rotate(-18 109 82)" fill="#2C3345" />
-</svg>`
-
 const stage = document.createElement('div')
 stage.className = 'pet-stage'
-stage.setAttribute('data-tauri-drag-region', '')
-stage.innerHTML = PENGUIN_SVG
+stage.innerHTML = `<img class="pet-img" src="${petUrl}" alt="小问宠物" draggable="false" />`
 root.appendChild(stage)
 
 const menu = document.createElement('div')
@@ -52,9 +32,9 @@ function applyConfig() {
   const size = Math.max(72, Math.min(220, Number(cfg.petSize) || 120))
   void win.setSize(new LogicalSize(size, size))
   void win.setAlwaysOnTop(!!cfg.petTop)
-  const penguin = document.getElementById('penguin')
-  penguin?.classList.toggle('walking', !!cfg.petWalk)
-  if (penguin) penguin.style.opacity = String(Math.max(0.3, Math.min(1, Number(cfg.petOpacity) || 1)))
+  const img = document.querySelector<HTMLImageElement>('.pet-img')
+  img?.classList.toggle('walking', !!cfg.petWalk)
+  if (img) img.style.opacity = String(Math.max(0.3, Math.min(1, Number(cfg.petOpacity) || 1)))
 }
 
 async function savePatch(patch: Record<string, unknown>) {
@@ -65,19 +45,19 @@ async function savePatch(patch: Record<string, unknown>) {
 
 function showMenu(x: number, y: number) {
   menu.innerHTML = `
-    <button data-act="main">显示主面板 <span class="hint">↗</span></button>
+    <button data-act="main">显示主面板 <span style="color:#8a8a93">↗</span></button>
     <button data-act="walk">${cfg.petWalk ? '✓ ' : ''}散步</button>
     <button data-act="top">${cfg.petTop ? '✓ ' : ''}置顶</button>
     <div class="sep"></div>
-    <button data-act="size:90">小 (90)</button>
-    <button data-act="size:120">中 (120)</button>
-    <button data-act="size:160">大 (160)</button>
+    <button data-act="size:90">小一点 (90)</button>
+    <button data-act="size:120">标准 (120)</button>
+    <button data-act="size:160">大一点 (160)</button>
     <button data-act="opacity">透明度 ${Math.round((cfg.petOpacity ?? 1) * 100)}%</button>
     <div class="sep"></div>
     <button data-act="hide" class="danger">隐藏宠物</button>
   `
-  menu.style.left = `${Math.min(x, window.innerWidth - 160)}px`
-  menu.style.top = `${Math.min(y, window.innerHeight - 240)}px`
+  menu.style.left = `${Math.max(4, Math.min(x, window.innerWidth - 168))}px`
+  menu.style.top = `${Math.max(4, Math.min(y, window.innerHeight - 250))}px`
   menu.style.display = 'block'
 }
 
@@ -105,6 +85,47 @@ menu.addEventListener('click', async (e) => {
   }
 })
 
+// 自实现拖拽：不依赖 data-tauri-drag-region，透明无边框窗口上稳定可用
+let dragging = false
+let moved = false
+let startX = 0
+let startY = 0
+let baseX = 0
+let baseY = 0
+
+stage.addEventListener('mousedown', async (e) => {
+  if (e.button !== 0) return
+  dragging = true
+  moved = false
+  startX = e.screenX
+  startY = e.screenY
+  const pos = await getCurrentWindow().outerPosition().catch(() => null)
+  baseX = pos?.x ?? 0
+  baseY = pos?.y ?? 0
+})
+
+window.addEventListener('mousemove', (e) => {
+  if (!dragging) return
+  const dx = e.screenX - startX
+  const dy = e.screenY - startY
+  if (!moved && Math.hypot(dx, dy) < 4) return
+  moved = true
+  const ratio = window.devicePixelRatio || 1
+  void getCurrentWindow()
+    .setPosition(new LogicalPosition(baseX / ratio + dx / ratio, baseY / ratio + dy / ratio))
+    .catch(() => {})
+})
+
+window.addEventListener('mouseup', async () => {
+  if (!dragging) return
+  dragging = false
+  if (moved) return
+  const main = await WebviewWindow.getByLabel('main')
+  await main?.show()
+  await main?.setFocus()
+  await emit('pet-click', { ts: Date.now() })
+})
+
 stage.addEventListener('contextmenu', (e) => {
   e.preventDefault()
   showMenu(e.clientX, e.clientY)
@@ -114,15 +135,6 @@ document.addEventListener('click', (e) => {
   if (menu.style.display === 'block' && !(e.target as HTMLElement).closest('.pet-menu')) {
     menu.style.display = 'none'
   }
-})
-
-stage.addEventListener('click', () => {
-  void (async () => {
-    const main = await WebviewWindow.getByLabel('main')
-    await main?.show()
-    await main?.setFocus()
-    await emit('pet-click', { ts: Date.now() })
-  })()
 })
 
 async function init() {
