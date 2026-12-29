@@ -11,7 +11,6 @@ import type {
   PasteAttachment,
   QueuedTask,
   ToolRequestPayload,
-  ToolResultPayload,
   ChatMessageUi,
   TodoState,
 } from '../types'
@@ -26,7 +25,6 @@ const props = defineProps<{
   todoState: TodoState | null
   fullAccess: boolean
   toolRequests: ToolRequestPayload[]
-  toolResults: ToolResultPayload[]
   pending: PasteAttachment[]
   status: string
   dark: boolean
@@ -186,7 +184,6 @@ watch(
           />
           <ToolApprovalCard
             :requests="toolRequests"
-            :results="toolResults"
             @approve="(req, ok) => emit('approveTool', req, ok)"
           />
           <QueuePanel

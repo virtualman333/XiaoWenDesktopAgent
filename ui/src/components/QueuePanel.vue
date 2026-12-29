@@ -30,7 +30,7 @@ const collapsed = ref(false)
 
 <template>
   <div
-    v-if="queue.length || activeTask"
+    v-if="queue.length"
     class="mb-2 rounded-[11px] border text-[12px]"
     style="background: var(--sidebar); border-color: var(--border)"
   >
@@ -41,7 +41,7 @@ const collapsed = ref(false)
       >
         <ListOrdered :size="13" style="color: var(--brand)" />
         <span>发送队列</span>
-        <span style="color: var(--muted)">({{ queue.length + (activeTask ? 1 : 0) }})</span>
+        <span style="color: var(--muted)">({{ queue.length }})</span>
         <ChevronUp v-if="collapsed" :size="12" style="color: var(--muted)" />
         <ChevronDown v-else :size="12" style="color: var(--muted)" />
       </button>

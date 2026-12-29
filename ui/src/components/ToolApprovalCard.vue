@@ -1,18 +1,14 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import { Check, ChevronDown, ChevronUp, Terminal, X } from '@lucide/vue'
-import type { ToolRequestPayload, ToolResultPayload } from '../types'
+import { Check, Terminal, X } from '@lucide/vue'
+import type { ToolRequestPayload } from '../types'
 
-const props = defineProps<{
+defineProps<{
   requests: ToolRequestPayload[]
-  results: ToolResultPayload[]
 }>()
 
 const emit = defineEmits<{
   approve: [req: ToolRequestPayload, ok: boolean]
 }>()
-
-const showLog = ref(false)
 
 const RISK_LABEL: Record<ToolRequestPayload['risk'], string> = {
   low: '只读',
@@ -22,7 +18,7 @@ const RISK_LABEL: Record<ToolRequestPayload['risk'], string> = {
 </script>
 
 <template>
-  <div v-if="requests.length || results.length" class="flex flex-col gap-2">
+  <div v-if="requests.length" class="flex flex-col gap-2">
     <div
       v-for="req in requests"
       :key="`${req.taskId}:${req.callId}`"
@@ -62,29 +58,6 @@ const RISK_LABEL: Record<ToolRequestPayload['risk'], string> = {
         >
           <Check :size="12" /> 允许执行
         </button>
-      </div>
-    </div>
-
-    <div v-if="results.length" class="rounded-[10px] border" style="border-color: var(--border)">
-      <button
-        class="flex h-8 w-full items-center justify-between px-3 text-[11px]"
-        style="color: var(--muted)"
-        @click="showLog = !showLog"
-      >
-        <span>工具执行记录（{{ results.length }}）</span>
-        <ChevronUp v-if="showLog" :size="12" />
-        <ChevronDown v-else :size="12" />
-      </button>
-      <div v-if="showLog" class="max-h-[180px] overflow-y-auto border-t px-3 py-2" style="border-color: var(--border)">
-        <div v-for="(r, i) in results" :key="i" class="mb-2 text-[11px]">
-          <div class="flex items-center gap-1.5 font-medium">
-            <span :style="{ color: r.ok ? 'var(--ok)' : 'var(--danger)' }">
-              {{ r.ok ? '✓' : '✕' }}
-            </span>
-            <span>{{ r.name }}</span>
-          </div>
-          <pre class="mt-1 max-h-[80px] overflow-auto whitespace-pre-wrap font-mono text-[10px]" style="color: var(--muted)">{{ r.output }}</pre>
-        </div>
       </div>
     </div>
   </div>

@@ -34,6 +34,8 @@ export const api = {
   scheduleToggle: (id: string, enabled?: boolean) =>
     invoke<ScheduleData>('schedule_toggle', { id, enabled }),
   scheduleDelete: (id: string) => invoke<ScheduleData>('schedule_delete', { id }),
+  wakeTask: (taskId: string, result?: string) =>
+    invoke<string>('wake_task', { taskId, result }),
   enhancePrompt: (text: string) => invoke<string>('enhance_prompt', { text }),
   openExternal: (url: string) => invoke<void>('open_external', { url }),
   todoList: () => invoke<TodoState>('todo_list'),
@@ -137,4 +139,8 @@ export function onScheduleFired(fn: (p: ScheduleFiredPayload) => void) {
 
 export function onScheduleUpdated(fn: (p: ScheduleData) => void) {
   return listen<ScheduleData>('schedule-updated', (e) => fn(e.payload))
+}
+
+export function onWakeSignal(fn: (p: { taskId: string; result: string }) => void) {
+  return listen<{ taskId: string; result: string }>('wake-signal', (e) => fn(e.payload))
 }

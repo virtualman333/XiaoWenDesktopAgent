@@ -17,6 +17,7 @@ import {
   onAgentStatus,
   onScheduleFired,
   onScheduleUpdated,
+  onWakeSignal,
   onToolRequest,
   onToolResult,
 } from './api'
@@ -42,7 +43,6 @@ import type {
   ScheduleData,
   TodoState,
   ToolRequestPayload,
-  ToolResultPayload,
   UiChatMessage,
   Workspace,
 } from './types'
@@ -135,7 +135,6 @@ const dark = ref(localStorage.getItem('xiaowen-theme') === 'dark')
 const mode = ref<ChatMode>(localStorage.getItem('xiaowen-mode') === 'qa' ? 'qa' : 'task')
 const fullAccess = ref(false)
 const toolRequests = ref<ToolRequestPayload[]>([])
-const toolResults = ref<ToolResultPayload[]>([])
 const todoState = ref<TodoState | null>(null)
 const scheduleData = ref<ScheduleData>({ items: [] })
 
@@ -353,7 +352,6 @@ onMounted(async () => {
       toolRequests.value = toolRequests.value.filter(
         (x) => !(x.taskId === p.taskId && x.callId === p.callId),
       )
-      toolResults.value = [...toolResults.value.slice(-19), p]
       appendProcess(p.taskId, {
         kind: 'tool',
         text: toolStepLabel(p.name, p.ok, req?.summary),
@@ -367,7 +365,7 @@ onMounted(async () => {
     }),
     onAgentStatus((p) => {
       status.value = p.text
-      if (/重试|自动推进|已达|清单|停止|中断|阶段/.test(p.text)) {
+      if (/重试|自动推进|已达|清单|停止|中断|阶段|唤醒/.test(p.text)) {
         appendProcess(p.taskId, { kind: 'status', text: p.text })
       }
     }),
@@ -377,6 +375,10 @@ onMounted(async () => {
     onScheduleFired((p) => {
       status.value = `定时任务触发：${p.title}`
       enqueue(`[定时任务：${p.title}]\n${p.prompt}`, [], false)
+    }),
+    onWakeSignal((p) => {
+      status.value = `异步唤醒：${p.taskId}`
+      enqueue(`[异步唤醒：${p.taskId}]\n${p.result}`, [], false)
     }),
   ])
 })
@@ -847,7 +849,6 @@ function removeAttachment(idx: number) {
       :todo-state="todoState"
       :full-access="fullAccess"
       :tool-requests="toolRequests"
-      :tool-results="toolResults"
       :pending="pending"
       :status="status"
       :dark="dark"

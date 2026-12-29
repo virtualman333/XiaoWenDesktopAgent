@@ -168,6 +168,21 @@ pub fn tools_schema() -> Value {
       {
         "type": "function",
         "function": {
+          "name": "wait_for_wake",
+          "description": "挂起当前任务，等待异步工作完成后被 wake_task 唤醒。适合等待后台编译、外部回调或人工处理；唤醒附带的文本会作为工具结果返回，随后继续执行后续步骤。",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "reason": { "type": "string", "description": "说明正在等待的异步工作" },
+              "timeout_sec": { "type": "integer", "description": "最长等待秒数，默认 600，最大 3600" }
+            },
+            "required": ["reason"]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
           "name": "schedule_task",
           "description": "编排本机定时任务：创建一次性、每日、每周或间隔任务，到点后自动把指令交给 Agent 执行；也支持列出、启停与取消任务。",
           "parameters": {
@@ -230,7 +245,7 @@ pub fn is_high_risk_command(command: &str) -> bool {
 pub fn classify_risk(name: &str, args: &Value) -> Risk {
     match name {
         "get_system_info" | "list_dir" | "read_file" | "search_files" | "screenshot"
-        | "todo_write" | "todo_read" | "goal_update" | "schedule_task" => Risk::Low,
+        | "todo_write" | "todo_read" | "goal_update" | "schedule_task" | "wait_for_wake" => Risk::Low,
         "write_file" | "edit_file" => Risk::Medium,
         "exec_command" => {
             let cmd = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
@@ -274,6 +289,13 @@ pub fn summarize(name: &str, args: &Value) -> String {
             .and_then(|v| v.as_str())
             .unwrap_or("list")
             .to_string(),
+        "wait_for_wake" => args
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("等待异步唤醒")
+            .chars()
+            .take(120)
+            .collect(),
         _ => String::new(),
     }
 }
@@ -701,6 +723,7 @@ mod tests {
         assert_eq!(classify_risk("edit_file", &json!({"path":"a"})), Risk::Medium);
         assert_eq!(classify_risk("goal_update", &json!({"action":"complete"})), Risk::Low);
         assert_eq!(classify_risk("schedule_task", &json!({"action":"create"})), Risk::Low);
+        assert_eq!(classify_risk("wait_for_wake", &json!({"reason":"等待编译"})), Risk::Low);
     }
 
     #[test]
@@ -823,7 +846,7 @@ mod tests {
     #[test]
     fn tools_schema_contains_core_tools() {
         let s = tools_schema().to_string();
-        for name in ["exec_command", "read_file", "write_file", "edit_file", "list_dir", "search_files", "get_system_info", "screenshot", "goal_update", "schedule_task"] {
+        for name in ["exec_command", "read_file", "write_file", "edit_file", "list_dir", "search_files", "get_system_info", "screenshot", "goal_update", "schedule_task", "wait_for_wake"] {
             assert!(s.contains(name), "missing tool {name}");
         }
     }

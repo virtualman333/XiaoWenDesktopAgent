@@ -31,6 +31,8 @@ pub struct AppState {
     pub models: Mutex<Vec<String>>,
     pub hotkey_error: Arc<Mutex<Option<String>>>,
     pub pending_approvals: Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>,
+    /// 挂起等待异步唤醒的任务：task_id -> 唤醒信号通道
+    pub wake_waiters: Arc<Mutex<HashMap<String, oneshot::Sender<String>>>>,
     /// 串行化所有 config.json 读-改-写，避免主窗与宠物窗并发覆盖
     pub cfg_write: Mutex<()>,
 }
@@ -48,6 +50,7 @@ impl AppState {
             models,
             hotkey_error: Arc::new(Mutex::new(None)),
             pending_approvals: Arc::new(Mutex::new(HashMap::new())),
+            wake_waiters: Arc::new(Mutex::new(HashMap::new())),
             cfg_write: Mutex::new(()),
         })
     }
@@ -589,7 +592,38 @@ fn cancel_current(state: &AppState) {
     if let Some(c) = state.cancel.lock().unwrap_or_else(|e| e.into_inner()).take() {
         c.store(true, Ordering::Relaxed);
     }
+    state
+        .wake_waiters
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
     state.streaming.store(false, Ordering::Release);
+}
+
+/// 异步工作完成后唤醒挂起的任务；若任务未挂起，则把唤醒内容作为新任务入队。
+#[tauri::command]
+pub fn wake_task(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: String,
+    result: Option<String>,
+) -> Result<String, String> {
+    let msg = result
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "异步任务已完成，请继续执行".into());
+    if let Some(tx) = state
+        .wake_waiters
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&task_id)
+    {
+        let _ = tx.send(msg.clone());
+        return Ok(format!("已唤醒任务 {task_id}：{msg}"));
+    }
+    app.emit("wake-signal", json!({ "taskId": task_id, "result": msg }))
+        .map_err(|e| e.to_string())?;
+    Ok(format!("任务 {task_id} 当前未挂起，已将唤醒内容入队"))
 }
 
 #[tauri::command]
@@ -731,6 +765,7 @@ pub async fn send_chat(
     *cancel_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&cancel));
     let streaming = Arc::clone(&state.streaming);
     let approvals = Arc::clone(&state.pending_approvals);
+    let wake_waiters = Arc::clone(&state.wake_waiters);
     let sent_at = Instant::now();
     let sid = session_id;
     let tid = task_id;
@@ -779,6 +814,7 @@ pub async fn send_chat(
                 full_access,
                 max_turns,
                 approvals,
+                wake_waiters,
                 &mut callbacks,
                 Arc::clone(&cancel),
                 idle,
@@ -844,6 +880,7 @@ async fn run_agent_loop<F, G>(
     full_access: bool,
     max_turns: usize,
     approvals: Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>,
+    wake_waiters: Arc<Mutex<HashMap<String, oneshot::Sender<String>>>>,
     callbacks: &mut ChatCallbacks<F, G>,
     cancel: Arc<AtomicBool>,
     idle: Duration,
@@ -1117,13 +1154,15 @@ where
             if !is_todo_tool {
                 start_first_pending_todo(app);
             }
-            let (ok, output) = if approved {
+            let (ok, output) = if !approved {
+                (false, "用户拒绝执行该工具".into())
+            } else if call.name == "wait_for_wake" {
+                await_wake(app, sid, tid, &call.arguments, &wake_waiters, &cancel).await
+            } else {
                 match tools::execute_tool_with_dirs(&call.name, &call.arguments, &workspace_dirs).await {
                     Ok(o) => (true, o),
                     Err(e) => (false, e),
                 }
-            } else {
-                (false, "用户拒绝执行该工具".into())
             };
             if ok && is_todo_tool && call.name == "todo_write" {
                 todo_writes += 1;
@@ -1215,6 +1254,59 @@ where
             }
         }
         _ => (false, max_turns_exhausted_message().into()),
+    }
+}
+
+/// 挂起当前任务并等待 wake_task 唤醒；响应取消与超时。
+async fn await_wake(
+    app: &AppHandle,
+    sid: &str,
+    tid: &str,
+    args: &Value,
+    wake_waiters: &Arc<Mutex<HashMap<String, oneshot::Sender<String>>>>,
+    cancel: &Arc<AtomicBool>,
+) -> (bool, String) {
+    let reason = args.get("reason").and_then(|v| v.as_str()).unwrap_or("异步任务");
+    let timeout_sec = args
+        .get("timeout_sec")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(600)
+        .clamp(1, 3600);
+    let _ = app.emit(
+        "agent-status",
+        AgentStatusPayload {
+            session_id: sid.to_string(),
+            task_id: tid.to_string(),
+            text: format!("等待异步唤醒：{reason}（最多 {timeout_sec} 秒）"),
+        },
+    );
+    let (tx, mut rx) = oneshot::channel::<String>();
+    wake_waiters
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(tid.to_string(), tx);
+    let deadline = Instant::now() + Duration::from_secs(timeout_sec);
+    let outcome = loop {
+        if cancel.load(Ordering::Relaxed) {
+            break Err("已停止".into());
+        }
+        match rx.try_recv() {
+            Ok(msg) => break Ok(msg),
+            Err(oneshot::error::TryRecvError::Empty) => {}
+            Err(oneshot::error::TryRecvError::Closed) => break Err("唤醒通道已关闭".into()),
+        }
+        if Instant::now() >= deadline {
+            break Err(format!("等待唤醒超时（{timeout_sec} 秒）；可继续等待或换用其他路径"));
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    wake_waiters
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(tid);
+    match outcome {
+        Ok(msg) => (true, format!("已被唤醒：{msg}")),
+        Err(e) => (false, e),
     }
 }
 
