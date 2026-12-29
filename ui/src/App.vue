@@ -13,6 +13,8 @@ import {
   onChatReasoning,
   onModelsUpdated,
   onSystemEvent,
+  onTodoUpdated,
+  onAgentStatus,
   onToolRequest,
   onToolResult,
 } from './api'
@@ -34,6 +36,7 @@ import type {
   ChatSession,
   PasteAttachment,
   QueuedTask,
+  TodoState,
   ToolRequestPayload,
   ToolResultPayload,
   UiChatMessage,
@@ -85,6 +88,7 @@ const mode = ref<ChatMode>(localStorage.getItem('xiaowen-mode') === 'qa' ? 'qa' 
 const fullAccess = ref(false)
 const toolRequests = ref<ToolRequestPayload[]>([])
 const toolResults = ref<ToolResultPayload[]>([])
+const todoState = ref<TodoState | null>(null)
 
 watch(dark, (v) => document.documentElement.classList.toggle('dark', v), { immediate: true })
 watch(mode, (v) => localStorage.setItem('xiaowen-mode', v))
@@ -212,6 +216,7 @@ onMounted(async () => {
     applyBootstrap(await api.bootstrap())
     await syncPetWindow()
     if (status.value === '就绪') await refreshModels(true)
+    todoState.value = await api.todoList().catch(() => null)
     window.setTimeout(() => void runUpdateCheck(), 2000)
   } catch (e) {
     status.value = String(e)
@@ -283,6 +288,12 @@ onMounted(async () => {
       )
       toolResults.value = [...toolResults.value.slice(-19), p]
       status.value = p.ok ? `工具完成：${p.name}` : `工具失败：${p.name}`
+    }),
+    onTodoUpdated((p) => {
+      todoState.value = p
+    }),
+    onAgentStatus((p) => {
+      status.value = p.text
     }),
   ])
 })
@@ -441,6 +452,28 @@ async function onOpenLink(url: string) {
     }
   } else {
     linkUrl.value = url
+  }
+}
+
+async function executePlan(planText: string) {
+  mode.value = 'task'
+  status.value = '按计划执行中…'
+  enqueue(`请按以下计划逐步执行，并用 todo_write 维护任务清单：\n\n${planText}`, [], false)
+}
+
+async function onTodoToggle(id: string) {
+  try {
+    todoState.value = await api.todoToggle(id)
+  } catch (e) {
+    status.value = String(e)
+  }
+}
+
+async function onTodoClear() {
+  try {
+    todoState.value = await api.todoClear()
+  } catch (e) {
+    status.value = String(e)
   }
 }
 
@@ -704,6 +737,7 @@ function removeAttachment(idx: number) {
       :model="model"
       :models="sortedModels"
       :mode="mode"
+      :todo-state="todoState"
       :full-access="fullAccess"
       :tool-requests="toolRequests"
       :tool-results="toolResults"
@@ -716,7 +750,7 @@ function removeAttachment(idx: number) {
       @interrupt="sendInterrupt"
       @stop="stopChat"
       @select-model="selectModel"
-      @select-mode="mode = $event; status = $event === 'qa' ? '问答模式：快速响应' : '任务模式：调用工具，交付产物'"
+      @select-mode="mode = $event; status = $event === 'qa' ? '问答模式：快速响应' : $event === 'plan' ? '计划模式：先出方案，再执行' : '任务模式：调用工具，交付产物'"
       @toggle-full-access="toggleFullAccess"
       @approve-tool="approveTool"
       @refresh-models="refreshModels()"
@@ -728,6 +762,9 @@ function removeAttachment(idx: number) {
       @clear-queue="clearQueue"
       @open-link="onOpenLink"
       @feedback="onFeedback"
+      @execute-plan="executePlan"
+      @todo-toggle="onTodoToggle"
+      @todo-clear="onTodoClear"
       @toggle-theme="dark = !dark"
       @hint="status = $event"
     />

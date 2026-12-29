@@ -1,4 +1,4 @@
-export type ChatMode = 'task' | 'qa'
+export type ChatMode = 'task' | 'plan' | 'qa'
 
 export interface PasteAttachment {
   kind: 'image' | 'video'
@@ -94,6 +94,25 @@ export interface ToolResultPayload {
   name: string
   ok: boolean
   output: string
+}
+
+export interface TodoItem {
+  id: string
+  text: string
+  status: 'pending' | 'in_progress' | 'completed'
+}
+
+export interface TodoState {
+  version: number
+  items: TodoItem[]
+  plan: string
+  updatedAt: number
+}
+
+export interface AgentStatusPayload {
+  sessionId: string
+  taskId: string
+  text: string
 }
 
 export interface MemoryItem {

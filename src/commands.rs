@@ -143,6 +143,14 @@ pub struct ToolResultPayload {
     pub output: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentStatusPayload {
+    pub session_id: String,
+    pub task_id: String,
+    pub text: String,
+}
+
 const SECRET_KEYS: [&str; 4] = ["apiKey", "asrApiKey", "ttsApiKey", "ttsOpenaiKey"];
 
 #[tauri::command]
@@ -154,6 +162,34 @@ pub fn bootstrap(app: AppHandle, state: State<'_, AppState>) -> Result<Bootstrap
     });
     crate::core::logger::info(format!("bootstrap 调用；宠物窗口 URL = {pet:?}"));
     Ok(state.bootstrap())
+}
+
+#[tauri::command]
+pub fn todo_list() -> crate::core::todo::TodoState {
+    crate::core::todo::load()
+}
+
+#[tauri::command]
+pub fn todo_clear() -> Result<crate::core::todo::TodoState, String> {
+    let state = crate::core::todo::TodoState::default();
+    crate::core::todo::save(&state)?;
+    Ok(state)
+}
+
+#[tauri::command]
+pub fn todo_toggle(id: String) -> Result<crate::core::todo::TodoState, String> {
+    let mut state = crate::core::todo::load();
+    if let Some(item) = state.items.iter_mut().find(|i| i.id == id) {
+        item.status = if item.status == "completed" {
+            "pending"
+        } else {
+            "completed"
+        }
+        .into();
+        state.updated_at = crate::core::memory::now_secs();
+        crate::core::todo::save(&state)?;
+    }
+    Ok(state)
 }
 
 #[tauri::command]
@@ -523,8 +559,8 @@ pub async fn send_chat(
             bool_of(&cfg, "fullAccess", true),
             cfg.get("orchMaxTasks")
                 .and_then(|v| v.as_i64())
-                .unwrap_or(6)
-                .clamp(1, 10) as usize,
+                .unwrap_or(20)
+                .clamp(1, 40) as usize,
             memory_enabled(&cfg),
             bool_of(&cfg, "memoryAutoExtract", true),
             memory_max_items(&cfg),
@@ -637,7 +673,7 @@ pub async fn send_chat(
                 );
             },
         };
-        let idle = std::time::Duration::from_secs(60);
+        let idle = std::time::Duration::from_secs(180);
         let (ok, text) = if agent_on {
             run_agent_loop(
                 &app,
@@ -767,20 +803,30 @@ where
             }
             let risk = tools::classify_risk(&call.name, &call.arguments);
             let summary = tools::summarize(&call.name, &call.arguments);
-            let _ = app.emit(
-                "tool-request",
-                ToolRequestPayload {
-                    session_id: sid.to_string(),
-                    task_id: tid.to_string(),
-                    call_id: call.id.clone(),
-                    name: call.name.clone(),
-                    arguments: call.arguments.clone(),
-                    risk,
-                    summary,
-                },
-            );
             // 用户开启「允许完全访问」后不再逐条询问，风险等级仍用于界面标红与日志
             let need_confirm = !full_access;
+            if need_confirm {
+                let _ = app.emit(
+                    "tool-request",
+                    ToolRequestPayload {
+                        session_id: sid.to_string(),
+                        task_id: tid.to_string(),
+                        call_id: call.id.clone(),
+                        name: call.name.clone(),
+                        arguments: call.arguments.clone(),
+                        risk,
+                        summary: summary.clone(),
+                    },
+                );
+            }
+            let _ = app.emit(
+                "agent-status",
+                AgentStatusPayload {
+                    session_id: sid.to_string(),
+                    task_id: tid.to_string(),
+                    text: format!("正在执行 {}：{}", call.name, summary),
+                },
+            );
             let approved = if need_confirm {
                 let (tx, mut rx) = oneshot::channel::<bool>();
                 let key = format!("{tid}:{}", call.id);
@@ -822,6 +868,17 @@ where
                     name: call.name.clone(),
                     ok,
                     output: preview.clone(),
+                },
+            );
+            if call.name == "todo_write" {
+                let _ = app.emit("todo-updated", crate::core::todo::load());
+            }
+            let _ = app.emit(
+                "agent-status",
+                AgentStatusPayload {
+                    session_id: sid.to_string(),
+                    task_id: tid.to_string(),
+                    text: if ok { format!("工具完成：{}", call.name) } else { format!("工具失败：{}", call.name) },
                 },
             );
             messages.push(json!({ "role": "tool", "tool_call_id": call.id, "content": preview }));
@@ -895,8 +952,10 @@ async fn extract_memory(
 fn mode_system_prompt(mode: &str, user_system: &str) -> String {
     let mut text = if mode == "qa" {
         "当前为问答模式：直接、简洁地回答用户问题，不调用工具，不展开长篇产物，快速响应。"
+    } else if mode == "plan" {
+        "当前为计划模式：只输出清晰、可执行的编号分步计划（含目标、关键步骤、需要的工具与验收标准），不要调用工具、不要直接执行。"
     } else {
-        "当前为任务模式：可以调用工具、分步执行并交付完整产物，输出结构化结果。"
+        "当前为任务模式：可以调用工具、分步执行并交付完整产物，输出结构化结果。复杂任务先用 todo_write 建立任务清单，逐步更新 in_progress / completed，长任务请给工具设置足够的 timeout_sec。"
     }
     .to_string();
     if !user_system.is_empty() {
@@ -920,5 +979,9 @@ mod tests {
         let task = mode_system_prompt("task", "");
         assert!(task.contains("任务模式"));
         assert!(!task.contains("用中文回答"));
+
+        let plan = mode_system_prompt("plan", "");
+        assert!(plan.contains("计划模式"));
+        assert!(plan.contains("不要调用工具"));
     }
 }

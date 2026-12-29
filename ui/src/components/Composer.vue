@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronUp,
   Film,
+  ListChecks,
   MessageCircleQuestion,
   Plus,
   ShieldAlert,
@@ -64,6 +65,7 @@ async function enhanceDraft() {
 
 const MODES: Array<{ id: ChatMode; title: string; desc: string }> = [
   { id: 'task', title: '任务', desc: '调用工具，交付产物' },
+  { id: 'plan', title: '计划', desc: '先出分步方案，再执行' },
   { id: 'qa', title: '问答', desc: '询问答疑，快速响应' },
 ]
 
@@ -177,8 +179,9 @@ watch(
               @click="modeOpen = !modeOpen; open = false"
             >
               <Boxes v-if="mode === 'task'" :size="14" />
+              <ListChecks v-else-if="mode === 'plan'" :size="14" />
               <MessageCircleQuestion v-else :size="14" />
-              <span>{{ mode === 'task' ? '任务' : '问答' }}</span>
+              <span>{{ mode === 'task' ? '任务' : mode === 'plan' ? '计划' : '问答' }}</span>
               <ChevronUp :size="12" style="color: var(--muted)" />
             </button>
 
@@ -194,7 +197,7 @@ watch(
                 @click="emit('selectMode', item.id); modeOpen = false"
               >
                 <component
-                  :is="item.id === 'task' ? Boxes : MessageCircleQuestion"
+                  :is="item.id === 'task' ? Boxes : item.id === 'plan' ? ListChecks : MessageCircleQuestion"
                   :size="18"
                   style="color: var(--secondary)"
                 />
@@ -213,7 +216,7 @@ watch(
           </div>
 
           <button
-            v-if="mode === 'task'"
+            v-if="mode === 'task' || mode === 'plan'"
             class="flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] transition-colors hover:opacity-80"
             :style="{ color: fullAccess ? 'var(--danger)' : 'var(--muted)' }"
             :title="fullAccess ? '完全访问已开启：工具调用直接执行，不再逐条询问（点击关闭）' : '点击开启完全访问：工具调用直接执行，不再逐条询问'"

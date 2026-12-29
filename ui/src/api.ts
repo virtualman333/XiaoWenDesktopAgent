@@ -4,6 +4,8 @@ import type {
   ChatMode,
   Bootstrap,
   MemoryData,
+  TodoState,
+  AgentStatusPayload,
   DeltaPayload,
   DonePayload,
   PasteAttachment,
@@ -24,6 +26,9 @@ export const api = {
   pickDirectory: () => invoke<string | null>('pick_directory'),
   enhancePrompt: (text: string) => invoke<string>('enhance_prompt', { text }),
   openExternal: (url: string) => invoke<void>('open_external', { url }),
+  todoList: () => invoke<TodoState>('todo_list'),
+  todoClear: () => invoke<TodoState>('todo_clear'),
+  todoToggle: (id: string) => invoke<TodoState>('todo_toggle', { id }),
   memoryList: () => invoke<MemoryData>('memory_list'),
   memoryAdd: (kind: string, content: string) =>
     invoke<MemoryData>('memory_add', { kind, content }),
@@ -106,4 +111,12 @@ export function onToolRequest(fn: (p: ToolRequestPayload) => void) {
 
 export function onToolResult(fn: (p: ToolResultPayload) => void) {
   return listen<ToolResultPayload>('tool-result', (e) => fn(e.payload))
+}
+
+export function onTodoUpdated(fn: (p: TodoState) => void) {
+  return listen<TodoState>('todo-updated', (e) => fn(e.payload))
+}
+
+export function onAgentStatus(fn: (p: AgentStatusPayload) => void) {
+  return listen<AgentStatusPayload>('agent-status', (e) => fn(e.payload))
 }

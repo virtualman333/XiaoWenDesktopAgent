@@ -13,7 +13,9 @@ import type {
   ToolRequestPayload,
   ToolResultPayload,
   ChatMessageUi,
+  TodoState,
 } from '../types'
+import TodoPanel from './TodoPanel.vue'
 
 const props = defineProps<{
   session: ChatSession
@@ -21,6 +23,7 @@ const props = defineProps<{
   model: string
   models: string[]
   mode: ChatMode
+  todoState: TodoState | null
   fullAccess: boolean
   toolRequests: ToolRequestPayload[]
   toolResults: ToolResultPayload[]
@@ -48,6 +51,9 @@ const emit = defineEmits<{
   clearQueue: []
   openLink: [url: string]
   feedback: [message: ChatMessageUi, positive: boolean]
+  executePlan: [text: string]
+  todoToggle: [id: string]
+  todoClear: []
   toggleTheme: []
   hint: [text: string]
 }>()
@@ -121,12 +127,19 @@ watch(
             :message="m"
             :streaming="streaming && m.id === session.messages.at(-1)?.id"
             :queued="queue.some((t) => t.assistantMessageId === m.id)"
+            :plan-mode="mode === 'plan'"
             @open-link="emit('openLink', $event)"
             @feedback="(msg, ok) => emit('feedback', msg, ok)"
+            @execute-plan="emit('executePlan', $event)"
           />
         </div>
 
         <div class="sticky bottom-0 mt-auto pt-2 pb-4" style="background: var(--bg)">
+          <TodoPanel
+            :state="todoState"
+            @toggle="emit('todoToggle', $event)"
+            @clear="emit('todoClear')"
+          />
           <ToolApprovalCard
             :requests="toolRequests"
             :results="toolResults"

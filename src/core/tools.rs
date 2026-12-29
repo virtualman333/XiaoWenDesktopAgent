@@ -35,7 +35,10 @@ pub fn tools_schema() -> Value {
           "description": "在用户本机 Windows 上执行一条 PowerShell 命令，并返回标准输出/错误。用于系统查询、诊断、运行脚本等。",
           "parameters": {
             "type": "object",
-            "properties": { "command": { "type": "string", "description": "要执行的 PowerShell 命令" } },
+            "properties": {
+              "command": { "type": "string", "description": "要执行的 PowerShell 命令" },
+              "timeout_sec": { "type": "integer", "description": "超时秒数，默认 300，最大 600（长任务如编译请调大）" }
+            },
             "required": ["command"]
           }
         }
@@ -110,6 +113,40 @@ pub fn tools_schema() -> Value {
           "description": "截取当前主屏幕，返回 PNG 图片（data URL），用于看图问答。",
           "parameters": { "type": "object", "properties": {} }
         }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "todo_write",
+          "description": "更新任务清单与执行计划。复杂任务开始前先列出 TODO 步骤，逐步把当前步骤标为 in_progress，完成后标为 completed。",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "plan": { "type": "string", "description": "简短的执行计划说明" },
+              "todos": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": { "type": "string" },
+                    "text": { "type": "string" },
+                    "status": { "type": "string", "enum": ["pending", "in_progress", "completed"] }
+                  },
+                  "required": ["text"]
+                }
+              }
+            },
+            "required": ["todos"]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "todo_read",
+          "description": "读取当前任务清单，了解已完成与待办步骤。",
+          "parameters": { "type": "object", "properties": {} }
+        }
       }
     ])
 }
@@ -137,7 +174,8 @@ pub fn is_high_risk_command(command: &str) -> bool {
 
 pub fn classify_risk(name: &str, args: &Value) -> Risk {
     match name {
-        "get_system_info" | "list_dir" | "read_file" | "search_files" | "screenshot" => Risk::Low,
+        "get_system_info" | "list_dir" | "read_file" | "search_files" | "screenshot"
+        | "todo_write" | "todo_read" => Risk::Low,
         "write_file" => Risk::Medium,
         "exec_command" => {
             let cmd = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
@@ -194,6 +232,16 @@ pub async fn execute_tool_with_dirs(
         "search_files" => search_files_with_dirs(args, dirs),
         "get_system_info" => get_system_info(),
         "screenshot" => screenshot_data_url(),
+        "todo_write" => {
+            let mut state = crate::core::todo::load();
+            crate::core::todo::apply_write(&mut state, args)?;
+            crate::core::todo::save(&state)?;
+            Ok(format!("已更新 {} 个 TODO 步骤", state.items.len()))
+        }
+        "todo_read" => {
+            let state = crate::core::todo::load();
+            Ok(serde_json::to_string_pretty(&state).unwrap_or_default())
+        }
         _ => Err(format!("未知工具：{name}")),
     }
 }
@@ -225,9 +273,14 @@ async fn exec_command_with_dirs(args: &Value, dirs: &[String]) -> Result<String,
     if let Some(base) = dirs.first() {
         cmd.current_dir(base);
     }
-    let out = tokio::time::timeout(Duration::from_secs(30), cmd.output())
+    let timeout_sec = args
+        .get("timeout_sec")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(300)
+        .clamp(1, 600);
+    let out = tokio::time::timeout(Duration::from_secs(timeout_sec), cmd.output())
     .await
-    .map_err(|_| "命令执行超时（30 秒）".to_string())?
+    .map_err(|_| format!("命令执行超时（{timeout_sec} 秒）"))?
     .map_err(|e| format!("启动 PowerShell 失败：{e}"))?;
     let mut text = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
