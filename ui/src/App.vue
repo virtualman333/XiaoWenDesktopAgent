@@ -115,6 +115,7 @@ let pendingUpdate: Update | null = null
 const dark = ref(localStorage.getItem('xiaowen-theme') === 'dark')
 const mode = ref<ChatMode>(localStorage.getItem('xiaowen-mode') === 'qa' ? 'qa' : 'task')
 const fullAccess = ref(false)
+const goalActive = ref(false)
 const toolRequests = ref<ToolRequestPayload[]>([])
 const todoState = ref<TodoState | null>(null)
 const scheduleData = ref<ScheduleData>({ items: [] })
@@ -748,11 +749,23 @@ function handleLocalFailure(task: QueuedTask, err: string) {
 }
 
 function send(text: string) {
+  if (mode.value === 'goal') goalActive.value = true
   enqueue(text, pending.value.splice(0), false)
 }
 
 function sendInterrupt(text: string) {
+  if (mode.value === 'goal') goalActive.value = true
   enqueue(text, pending.value.splice(0), true)
+}
+
+async function clearGoal() {
+  try {
+    await api.goalClear()
+    goalActive.value = false
+    status.value = '已结束当前目标，可设定新目标'
+  } catch (e) {
+    status.value = String(e)
+  }
 }
 
 async function stopChat() {
@@ -850,6 +863,7 @@ function removeAttachment(idx: number) {
       :mode="mode"
       :todo-state="todoState"
       :full-access="fullAccess"
+      :goal-active="goalActive"
       :tool-requests="toolRequests"
       :pending="pending"
       :status="status"
@@ -862,6 +876,7 @@ function removeAttachment(idx: number) {
       @select-model="selectModel"
       @select-mode="mode = $event; status = $event === 'qa' ? '问答模式：快速响应' : $event === 'goal' ? '目标模式：持续自主执行直到目标达成' : '任务模式：调用工具，交付产物'"
       @toggle-full-access="toggleFullAccess"
+      @clear-goal="clearGoal"
       @approve-tool="approveTool"
       @refresh-models="refreshModels()"
       @add-attachments="addAttachments"

@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -609,6 +609,18 @@ fn cancel_current(state: &AppState) {
     state.streaming.store(false, Ordering::Release);
 }
 
+/// 用户主动结束当前目标：清除 active 状态，下一轮目标请求会设定新目标。
+#[tauri::command]
+pub fn goal_clear() -> Result<(), String> {
+    let mut goal = crate::core::goal::load();
+    if !goal.objective.is_empty() {
+        goal.phase = "cancelled".into();
+        goal.updated_at = crate::core::memory::now_secs();
+        crate::core::goal::save(&goal)?;
+    }
+    Ok(())
+}
+
 /// 异步工作完成后唤醒挂起的任务；若任务未挂起，则把唤醒内容作为新任务入队。
 #[tauri::command]
 pub fn wake_task(
@@ -902,6 +914,8 @@ where
     let mut completion_retries = 0usize;
     let mut tool_turns = 0usize;
     let mut goal_stall = 0usize;
+    let mut recent_rounds: Vec<RoundFingerprint> = Vec::new();
+    let mut stagnation_warned = false;
     // 本任务内模型成功写入清单的次数：<=1 视为「只建清单、不维护」，由宿主自动推进
     let mut todo_writes = 0usize;
     for turn in 0..max_turns {
@@ -1006,13 +1020,12 @@ where
                     goal_stall += 1;
                     if goal_stall >= 6 {
                         let g = crate::core::goal::load();
-                        return (
-                            true,
-                            format!(
-                                "[目标未达成：连续 {} 轮没有工具调用或可验证进展，已停止自动续行；目标「{}」保留为 active，可补充指令后继续。]",
-                                goal_stall, g.objective
-                            ),
+                        let body = format!(
+                            "[目标未达成：连续 {} 轮没有工具调用或可验证进展，已停止自动续行；目标「{}」保留为 active，可补充指令后继续。]",
+                            goal_stall, g.objective
                         );
+                        (callbacks.on_delta)(&body);
+                        return (true, body);
                     }
                     if goal_stall == 3 {
                         let _ = app.emit(
@@ -1094,6 +1107,7 @@ where
             return (true, text);
         }
         let mut turn_tool_ok = false;
+        let tool_sig = call_signature(&calls);
         emit_agent_note(app, sid, tid, &text);
 
         messages.push(json!({
@@ -1218,6 +1232,41 @@ where
         // 工具回执只提供清单快照，绝不代替模型把步骤标为 completed：
         // 完成度由模型显式维护，宿主只在最终答复处做「未完成自动推进下一步」判定
         attach_todo_snapshot(&mut messages, &crate::core::todo::load());
+        if goal_mode {
+            let fp = RoundFingerprint {
+                tool_sig,
+                text: text.clone(),
+                todo_sig: todo_snapshot_text(&crate::core::todo::load()).unwrap_or_default(),
+            };
+            if is_stagnant(&recent_rounds, &fp) {
+                if stagnation_warned {
+                    let g = crate::core::goal::load();
+                    let body = format!(
+                        "[目标未达成：连续 {} 轮重复相同检查或叙述、清单无变化，自动熔断以避免死循环与无谓消耗；目标「{}」仍为 active，请补充信息或调整目标后继续。]",
+                        recent_rounds.len() + 1,
+                        g.objective
+                    );
+                    (callbacks.on_delta)(&body);
+                    return (true, body);
+                }
+                stagnation_warned = true;
+                let _ = app.emit(
+                    "agent-status",
+                    AgentStatusPayload {
+                        session_id: sid.to_string(),
+                        task_id: tid.to_string(),
+                        text: "检测到重复空转，要求换路径或收尾".into(),
+                    },
+                );
+                messages.push(json!({ "role": "user", "content": stagnation_prompt() }));
+                continue;
+            }
+            stagnation_warned = false;
+            recent_rounds.push(fp);
+            if recent_rounds.len() > 8 {
+                recent_rounds.remove(0);
+            }
+        }
     }
     // 轮次耗尽时先做一次不带工具的收尾总结，尽量交付阶段结论而非直接报错
     let goal_exhausted = goal_mode && crate::core::goal::load().is_active();
@@ -1265,6 +1314,64 @@ where
         }
         _ => (false, max_turns_exhausted_message().into()),
     }
+}
+
+/// 无进展滑动窗口：连续 N 轮工具签名或正文高度重复且清单不变，判定为原地打转。
+const STAGNATION_WINDOW: usize = 4;
+const STAGNATION_SIMILARITY: f64 = 0.72;
+
+#[derive(Debug, Clone)]
+struct RoundFingerprint {
+    tool_sig: String,
+    text: String,
+    todo_sig: String,
+}
+
+/// 本轮工具调用签名：按名称与参数前 160 字排序拼接。
+fn call_signature(calls: &[crate::core::tools::ToolCall]) -> String {
+    let mut parts: Vec<String> = calls
+        .iter()
+        .map(|c| {
+            let args = serde_json::to_string(&c.arguments).unwrap_or_default();
+            let short: String = args.chars().take(160).collect();
+            format!("{}:{short}", c.name)
+        })
+        .collect();
+    parts.sort();
+    parts.join("|")
+}
+
+fn bigrams(s: &str) -> HashSet<String> {
+    let chars: Vec<char> = s.chars().filter(|c| !c.is_whitespace()).collect();
+    chars.windows(2).map(|w| format!("{}{}", w[0], w[1])).collect()
+}
+
+fn text_similarity(a: &str, b: &str) -> f64 {
+    let x = bigrams(a);
+    let y = bigrams(b);
+    if x.is_empty() || y.is_empty() {
+        return 0.0;
+    }
+    x.intersection(&y).count() as f64 / x.union(&y).count() as f64
+}
+
+fn is_stagnant(recent: &[RoundFingerprint], cur: &RoundFingerprint) -> bool {
+    if recent.len() < STAGNATION_WINDOW {
+        return false;
+    }
+    let last = &recent[recent.len() - STAGNATION_WINDOW..];
+    if last.iter().any(|h| h.todo_sig != cur.todo_sig) {
+        return false;
+    }
+    let tool_repeat = !cur.tool_sig.is_empty() && last.iter().all(|h| h.tool_sig == cur.tool_sig);
+    let text_repeat = last
+        .iter()
+        .all(|h| text_similarity(&h.text, &cur.text) >= STAGNATION_SIMILARITY);
+    tool_repeat || text_repeat
+}
+
+fn stagnation_prompt() -> &'static str {
+    "<goal_stagnation>\n检测到连续多轮重复相同检查或叙述，且任务清单无变化，属于原地打转。禁止再次执行同样的命令或复述同样的计划；请换一条实质不同的路径、更新任务清单，或在证据充分时调用 goal_update(complete/blocked) 结束。\n</goal_stagnation>"
 }
 
 /// 工具轮伴随文本进入过程面板的规范化文本。
@@ -1782,6 +1889,43 @@ mod tests {
         assert_eq!(note_text("  继续推进  "), Some("继续推进".into()));
         let long = "继".repeat(1000);
         assert_eq!(note_text(&long).unwrap().chars().count(), 600);
+    }
+
+    #[test]
+    fn stagnation_detects_repeated_tools_and_narration_but_not_progress() {
+        use crate::core::tools::ToolCall;
+        let call = ToolCall {
+            id: "c1".into(),
+            name: "exec_command".into(),
+            arguments: json!({"command": "gh run view 52523643513"}),
+        };
+        let sig = call_signature(&[call]);
+        let fp = |s: &str, t: &str| RoundFingerprint {
+            tool_sig: s.to_string(),
+            text: t.to_string(),
+            todo_sig: "1:[in_progress]A|2:[pending]B".into(),
+        };
+        let mut recent: Vec<RoundFingerprint> = Vec::new();
+        for _ in 0..3 {
+            recent.push(fp(&sig, "继续跟进 CI 发布流程状态"));
+        }
+        assert!(!is_stagnant(&recent, &fp(&sig, "继续跟进 CI 发布流程状态"))); // 窗口不足 4
+        recent.push(fp(&sig, "继续跟进 CI 发布流程状态"));
+        assert!(is_stagnant(&recent, &fp(&sig, "继续跟进 CI 发布流程状态")));
+        assert!(!is_stagnant(&recent, &fp("read_file:{\"path\":\"README.md\"}", "读取新文件")));
+
+        // 清单有变化时视为有进展
+        let mut changed = fp(&sig, "继续跟进 CI 发布流程状态");
+        changed.todo_sig = "1:[completed]A|2:[in_progress]B".into();
+        assert!(!is_stagnant(&recent, &changed));
+
+        // 纯文字高度重复也判为原地打转
+        let mut text_only = recent.clone();
+        for h in &mut text_only {
+            h.tool_sig.clear();
+        }
+        assert!(is_stagnant(&text_only, &fp("", "继续跟进 CI 发布流程状态")));
+        assert!(!is_stagnant(&text_only, &fp("", "读取 README.md 并修改托盘实现")));
     }
 
     #[test]

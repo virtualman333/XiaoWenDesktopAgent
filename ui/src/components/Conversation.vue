@@ -24,6 +24,7 @@ const props = defineProps<{
   mode: ChatMode
   todoState: TodoState | null
   fullAccess: boolean
+  goalActive: boolean
   toolRequests: ToolRequestPayload[]
   pending: PasteAttachment[]
   status: string
@@ -39,6 +40,7 @@ const emit = defineEmits<{
   selectModel: [model: string]
   selectMode: [mode: ChatMode]
   toggleFullAccess: []
+  clearGoal: []
   approveTool: [req: ToolRequestPayload, ok: boolean]
   refreshModels: []
   addAttachments: [items: PasteAttachment[]]
@@ -200,6 +202,7 @@ watch(
             :models="models"
             :mode="mode"
             :full-access="fullAccess"
+            :goal-active="goalActive"
             :streaming="streaming"
             :has-queue="queue.length > 0 || streaming"
             :pending="pending"
@@ -210,6 +213,7 @@ watch(
             @select-model="emit('selectModel', $event)"
             @select-mode="emit('selectMode', $event)"
             @toggle-full-access="emit('toggleFullAccess')"
+            @clear-goal="emit('clearGoal')"
             @add-attachments="emit('addAttachments', $event)"
             @remove-attachment="emit('removeAttachment', $event)"
             @hint="emit('hint', $event)"

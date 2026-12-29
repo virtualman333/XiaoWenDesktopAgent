@@ -29,6 +29,7 @@ const props = defineProps<{
   hasQueue: boolean
   pending: PasteAttachment[]
   status: string
+  goalActive?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -38,6 +39,7 @@ const emit = defineEmits<{
   selectModel: [model: string]
   selectMode: [mode: ChatMode]
   toggleFullAccess: []
+  clearGoal: []
   addAttachments: [items: PasteAttachment[]]
   removeAttachment: [index: number]
   hint: [text: string]
@@ -227,6 +229,15 @@ watch(
             <ShieldCheck v-if="fullAccess" :size="13" />
             <ShieldAlert v-else :size="13" />
             <span>允许完全访问</span>
+          </button>
+          <button
+            v-if="mode === 'goal' && goalActive"
+            class="flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] hover:bg-[var(--hover)]"
+            style="border-color: var(--border); color: var(--danger)"
+            title="清除当前目标，停止自动续行"
+            @click="emit('clearGoal')"
+          >
+            <X :size="12" /> 结束目标
           </button>
         </div>
 
