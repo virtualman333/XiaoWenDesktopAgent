@@ -14,6 +14,8 @@ use crate::core::todo::TodoState;
 pub const FINGERPRINT_WINDOW: usize = 8;
 /// 连续 N 轮工具签名或正文高度重复且清单不变，判定为原地打转。
 pub const STAGNATION_WINDOW: usize = 4;
+/// 连续停滞警告达到该次数才允许异常止损；正常结束只认清单全部完成。
+const STAGNATION_BREAK_HITS: usize = 6;
 const STAGNATION_SIMILARITY: f64 = 0.72;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +51,8 @@ pub struct AgentSessionState {
     pub tool_turns: usize,
     pub goal_stall: usize,
     pub stagnation_warned: bool,
+    #[serde(default)]
+    pub stagnation_hits: usize,
     pub recent_rounds: Vec<Fingerprint>,
     pub todo_writes: usize,
     pub todos: TodoState,
@@ -68,6 +72,7 @@ impl AgentSessionState {
             tool_turns: 0,
             goal_stall: 0,
             stagnation_warned: false,
+            stagnation_hits: 0,
             recent_rounds: Vec::new(),
             todo_writes: 0,
             todos: TodoState::default(),
@@ -174,15 +179,20 @@ pub enum Event {
     /// 模型无工具调用的一轮：按目标与清单决定续跑、熔断或完成
     FinalReply {
         text: String,
-        has_worked: bool,
         todos: TodoState,
         goal: GoalState,
-        max_retries: usize,
         goal_mode: bool,
         goal_terminal: bool,
     },
     WaitingWake,
+    /// 达到硬轮次上限（异常止损，清单未完成时保留未完成状态）
+    Exhausted,
     Stop,
+}
+
+/// 正常结束的唯一判据：清单已建立且全部步骤为 completed（空清单表示无清单可追踪）。
+pub fn all_todos_completed(todos: &TodoState) -> bool {
+    todos.items.iter().all(|i| i.status == "completed")
 }
 
 fn unfinished_next(todos: &TodoState) -> Option<(String, usize)> {
@@ -211,6 +221,7 @@ pub fn transition(mut state: AgentSessionState, event: Event) -> (AgentSessionSt
             state.tool_turns = 0;
             state.goal_stall = 0;
             state.stagnation_warned = false;
+            state.stagnation_hits = 0;
             state.recent_rounds.clear();
             state.todo_writes = 0;
             state.todos = todos;
@@ -225,12 +236,14 @@ pub fn transition(mut state: AgentSessionState, event: Event) -> (AgentSessionSt
             state.todos = todos;
             state.goal = goal;
             if state.is_stagnant(&fp) {
-                if state.stagnation_warned {
+                state.stagnation_hits += 1;
+                if state.stagnation_hits >= STAGNATION_BREAK_HITS {
+                    let remaining = unfinished_next(&state.todos).map(|(_, n)| n).unwrap_or(0);
                     state.phase = Phase::Blocked;
                     effects.push(Effect::CircuitBreak {
                         reason: format!(
-                            "连续 {} 轮重复相同工具调用且清单无变化，自动熔断以避免死循环",
-                            state.recent_rounds.len() + 1
+                            "任务未收尾：连续 {} 次重复相同工具调用且清单无变化，已停止自动续行；清单仍有 {remaining} 项未完成，请补充信息后继续",
+                            state.stagnation_hits
                         ),
                     });
                     return (state, effects);
@@ -239,15 +252,14 @@ pub fn transition(mut state: AgentSessionState, event: Event) -> (AgentSessionSt
                 effects.push(Effect::StagnationWarning);
             } else {
                 state.stagnation_warned = false;
+                state.stagnation_hits = 0;
             }
             state.push_fingerprint(fp);
         }
         Event::FinalReply {
             text,
-            has_worked,
             todos,
             goal,
-            max_retries,
             goal_mode,
             goal_terminal,
         } => {
@@ -279,39 +291,13 @@ pub fn transition(mut state: AgentSessionState, event: Event) -> (AgentSessionSt
                     state.goal_stall = 0;
                 }
                 if stagnant {
-                    if state.stagnation_warned {
-                        state.phase = Phase::Blocked;
-                        effects.push(Effect::CircuitBreak {
-                            reason: "目标未达成：连续多轮重复相同检查或叙述、清单无变化，自动熔断以避免死循环"
-                                .into(),
-                        });
-                        return (state, effects);
-                    }
-                    state.stagnation_warned = true;
-                    state.push_fingerprint(fp);
-                    effects.push(Effect::StagnationWarning);
-                    return (state, effects);
-                }
-                state.stagnation_warned = false;
-                state.push_fingerprint(fp);
-                effects.push(Effect::Continue {
-                    next_text: state.goal.objective.clone(),
-                    remaining: 0,
-                    advance_todo: false,
-                    goal_round: true,
-                });
-                return (state, effects);
-            }
-
-            // 任务模式：清单仍有未完成步骤时不得交付为完成
-            if let Some((next_text, remaining)) = unfinished_next(&state.todos) {
-                if stagnant {
-                    if state.stagnation_warned {
+                    state.stagnation_hits += 1;
+                    if state.stagnation_hits >= STAGNATION_BREAK_HITS {
                         state.phase = Phase::Blocked;
                         effects.push(Effect::CircuitBreak {
                             reason: format!(
-                                "任务尚未收尾：连续 {} 轮重复列举未完成事项且清单无变化，已停止自动续跑",
-                                state.recent_rounds.len() + 1
+                                "目标未达成：连续 {} 次重复相同检查或叙述、清单无变化，已停止自动续行；请补充信息后继续",
+                                state.stagnation_hits
                             ),
                         });
                         return (state, effects);
@@ -322,25 +308,57 @@ pub fn transition(mut state: AgentSessionState, event: Event) -> (AgentSessionSt
                     return (state, effects);
                 }
                 state.stagnation_warned = false;
+                state.stagnation_hits = 0;
                 state.push_fingerprint(fp);
-                if has_worked && state.completion_retries < max_retries {
-                    state.completion_retries += 1;
-                    effects.push(Effect::Continue {
-                        next_text,
-                        remaining,
-                        advance_todo: !text.trim().is_empty(),
-                        goal_round: false,
-                    });
-                    return (state, effects);
-                }
-                let reason = format!(
-                    "任务尚未收尾：清单仍有 {remaining} 项未完成，下一步为「{next_text}」"
-                );
-                state.phase = Phase::Blocked;
-                effects.push(Effect::CircuitBreak { reason });
+                effects.push(Effect::Continue {
+                    next_text: state.goal.objective.clone(),
+                    remaining: 0,
+                    advance_todo: false,
+                    goal_round: true,
+                });
                 return (state, effects);
             }
 
+            // 任务模式：只要清单还有未完成步骤，就继续推进，绝不交付阶段性结论
+            if let Some((next_text, remaining)) = unfinished_next(&state.todos) {
+                if stagnant {
+                    state.stagnation_hits += 1;
+                    if state.stagnation_hits >= STAGNATION_BREAK_HITS {
+                        state.phase = Phase::Blocked;
+                        effects.push(Effect::CircuitBreak {
+                            reason: format!(
+                                "任务未收尾：连续 {} 次重复列举未完成事项且清单无变化，已停止自动续行；清单仍有 {remaining} 项未完成，请补充信息后继续",
+                                state.stagnation_hits
+                            ),
+                        });
+                        return (state, effects);
+                    }
+                    state.stagnation_warned = true;
+                    state.push_fingerprint(fp);
+                    effects.push(Effect::StagnationWarning);
+                    return (state, effects);
+                }
+                state.stagnation_warned = false;
+                state.stagnation_hits = 0;
+                state.push_fingerprint(fp);
+                state.completion_retries += 1;
+                effects.push(Effect::Continue {
+                    next_text,
+                    remaining,
+                    advance_todo: !text.trim().is_empty(),
+                    goal_round: false,
+                });
+                return (state, effects);
+            }
+
+            // 正常结束的唯一出口：清单全部完成（空清单表示无清单可追踪）
+            if !all_todos_completed(&state.todos) {
+                state.phase = Phase::Blocked;
+                effects.push(Effect::CircuitBreak {
+                    reason: "任务未收尾：清单存在未完成步骤，已停止自动续行，请继续追问以推进".into(),
+                });
+                return (state, effects);
+            }
             state.phase = if state.goal.phase == "blocked" {
                 Phase::Blocked
             } else {
@@ -352,6 +370,14 @@ pub fn transition(mut state: AgentSessionState, event: Event) -> (AgentSessionSt
             state.bump();
             state.phase = Phase::WaitingWake;
             effects.push(Effect::WaitWake);
+        }
+        Event::Exhausted => {
+            state.bump();
+            state.phase = if all_todos_completed(&state.todos) {
+                Phase::Completed
+            } else {
+                Phase::Blocked
+            };
         }
         Event::Stop => {
             state.bump();
@@ -439,10 +465,8 @@ mod tests {
             state,
             Event::FinalReply {
                 text: "未完成事项：还没改代码".into(),
-                has_worked: true,
                 todos: todo_with(vec![("读文件", "completed"), ("改代码", "pending")]),
                 goal: GoalState::default(),
-                max_retries: 16,
                 goal_mode: false,
                 goal_terminal: false,
             },
@@ -457,16 +481,14 @@ mod tests {
         let mut state = AgentSessionState::new("s1", "task");
         let todos = todo_with(vec![("改代码", "pending")]);
         (state, _) = transition(state, Event::Start { todos: todos.clone(), goal: GoalState::default() });
-        for _ in 0..5 {
+        for _ in 0..9 {
             (state, _) = transition(
                 state,
                 Event::FinalReply {
                     text: "未完成事项：还没改代码".into(),
-                    has_worked: true,
                     todos: todos.clone(),
                     goal: GoalState::default(),
-                    max_retries: 16,
-                    goal_mode: false,
+                        goal_mode: false,
                     goal_terminal: false,
                 },
             );
@@ -475,16 +497,59 @@ mod tests {
             state,
             Event::FinalReply {
                 text: "未完成事项：还没改代码".into(),
-                has_worked: true,
                 todos: todos.clone(),
                 goal: GoalState::default(),
-                max_retries: 16,
                 goal_mode: false,
                 goal_terminal: false,
             },
         );
         assert_eq!(state.phase, Phase::Blocked);
         assert!(matches!(effects.as_slice(), [Effect::CircuitBreak { .. }]));
+    }
+
+    #[test]
+    fn never_finishes_until_every_todo_is_completed() {
+        let mut state = AgentSessionState::new("s1", "task");
+        let todos = todo_with(vec![("完成一件事", "pending")]);
+        (state, _) = transition(
+            state,
+            Event::Start { todos: todos.clone(), goal: GoalState::default() },
+        );
+        for i in 0..20 {
+            let text = if i % 2 == 0 {
+                "核对配置与环境变量后继续编码"
+            } else {
+                "执行测试并修复失败用例直到通过"
+            };
+            let (next, effects) = transition(
+                state,
+                Event::FinalReply {
+                    text: text.into(),
+                    todos: todos.clone(),
+                    goal: GoalState::default(),
+                    goal_mode: false,
+                    goal_terminal: false,
+                },
+            );
+            assert!(
+                !matches!(effects.as_slice(), [Effect::Finish | Effect::CircuitBreak { .. }]),
+                "第 {i} 轮不应结束"
+            );
+            state = next;
+        }
+        let done = todo_with(vec![("完成一件事", "completed")]);
+        let (state, effects) = transition(
+            state,
+            Event::FinalReply {
+                text: "全部完成".into(),
+                todos: done,
+                goal: GoalState::default(),
+                goal_mode: false,
+                goal_terminal: false,
+            },
+        );
+        assert_eq!(state.phase, Phase::Completed);
+        assert_eq!(effects, vec![Effect::Finish]);
     }
 
     #[test]
@@ -497,10 +562,8 @@ mod tests {
             state,
             Event::FinalReply {
                 text: "已完成".into(),
-                has_worked: true,
                 todos,
                 goal: GoalState::default(),
-                max_retries: 16,
                 goal_mode: false,
                 goal_terminal: false,
             },
@@ -519,10 +582,8 @@ mod tests {
             state,
             Event::FinalReply {
                 text: "继续推进目标".into(),
-                has_worked: true,
                 todos: TodoState::default(),
                 goal: goal.clone(),
-                max_retries: 16,
                 goal_mode: true,
                 goal_terminal: false,
             },
@@ -536,10 +597,8 @@ mod tests {
             state,
             Event::FinalReply {
                 text: "目标已达成".into(),
-                has_worked: true,
                 todos: TodoState::default(),
                 goal: done,
-                max_retries: 16,
                 goal_mode: true,
                 goal_terminal: true,
             },
@@ -579,7 +638,7 @@ mod tests {
                 goal: GoalState::start("发布", 256),
             },
         );
-        for _ in 0..5 {
+        for _ in 0..9 {
             let (next, _) = transition(
                 state,
                 Event::ToolRound {

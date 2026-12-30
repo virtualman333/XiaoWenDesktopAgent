@@ -171,6 +171,7 @@ export interface AgentSessionState {
   toolTurns: number
   goalStall: number
   stagnationWarned: boolean
+  stagnationHits?: number
   recentRounds: AgentFingerprint[]
   todoWrites: number
   todos: TodoState

@@ -285,7 +285,7 @@ onMounted(async () => {
           msg.interrupted = true
           if (!msg.text) msg.text = '（已中断）'
         } else if (!p.ok) {
-          const reason = `请求失败：${p.text}`
+          const reason = p.text.startsWith('任务未收尾') ? p.text : `请求失败：${p.text}`
           msg.text = msg.text ? `${msg.text}\n\n${reason}` : reason
           msg.error = true
         }

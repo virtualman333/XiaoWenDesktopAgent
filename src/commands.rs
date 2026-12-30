@@ -1040,10 +1040,8 @@ where
                 agent.clone(),
                 StateEvent::FinalReply {
                     text: text.clone(),
-                    has_worked: agent.tool_turns > 0 || agent.todo_writes > 0,
                     todos: todo.clone(),
                     goal: goal.clone(),
-                    max_retries: TASK_COMPLETION_RETRY_MAX,
                     goal_mode,
                     goal_terminal,
                 },
@@ -1119,22 +1117,11 @@ where
                         }));
                         continued = true;
                     }
+                    // 异常止损：不交付模型的阶段性结论，明确标记任务未收尾
                     StateEffect::CircuitBreak { reason } => {
-                        let g = crate::core::goal::load();
-                        let reason = if goal_mode && !g.objective.is_empty() {
-                            format!("{}；目标「{}」保留为 active，可补充信息或调整目标后继续", reason, g.objective)
-                        } else {
-                            reason
-                        };
-                        let body = if text.trim().is_empty() {
-                            format!("[{reason}]")
-                        } else {
-                            format!("{}\n\n[{reason}]", text.trim_end())
-                        };
-                        (callbacks.on_delta)(&body);
                         let _ = agent_state::save(&agent);
                         let _ = app.emit("agent-state", &agent);
-                        return (true, body);
+                        return (false, reason);
                     }
                     StateEffect::Finish | StateEffect::WaitWake | StateEffect::Stop => {}
                 }
@@ -1305,17 +1292,9 @@ where
                     messages.push(json!({ "role": "user", "content": agent_state::stagnation_prompt() }));
                 }
                 StateEffect::CircuitBreak { reason } => {
-                    let g = crate::core::goal::load();
-                    let reason = if goal_mode && !g.objective.is_empty() {
-                        format!("{}；目标「{}」仍为 active，请补充信息或调整目标后继续", reason, g.objective)
-                    } else {
-                        reason
-                    };
-                    let body = format!("[{reason}]");
-                    (callbacks.on_delta)(&body);
                     let _ = agent_state::save(&agent);
                     let _ = app.emit("agent-state", &agent);
-                    return (true, body);
+                    return (false, reason);
                 }
                 _ => {}
             }
@@ -1323,52 +1302,26 @@ where
         let _ = agent_state::save(&agent);
         let _ = app.emit("agent-state", &agent);
     }
-    // 轮次耗尽时先做一次不带工具的收尾总结，尽量交付阶段结论而非直接报错
-    let goal_exhausted = goal_mode && crate::core::goal::load().is_active();
-    let wrap_prompt = if goal_exhausted {
+    // 硬轮次上限：不生成阶段性结论，保留未完成清单并明确标记任务未收尾
+    (agent, _) = agent_state::transition(agent, StateEvent::Exhausted);
+    let _ = agent_state::save(&agent);
+    let _ = app.emit("agent-state", &agent);
+    let todo = crate::core::todo::load();
+    let reason = if goal_mode && crate::core::goal::load().is_active() {
         let g = crate::core::goal::load();
         format!(
-            "<goal_exhausted>\n已自动执行 {} 轮，目标仍未达成：{}\n请基于已证实的工具结果如实报告已完成部分与剩余工作，不要声称目标已完成，也不要调用工具。\n</goal_exhausted>",
+            "任务未收尾：已达 {} 轮上限，目标「{}」仍未达成，清单保留未完成状态；请继续追问或调整目标",
             g.rounds, g.objective
         )
+    } else if let Some((next, count)) = next_incomplete_step(&todo) {
+        start_first_pending_todo(app);
+        format!(
+            "任务未收尾：已达执行轮次上限，清单仍有 {count} 项未完成，下一步为「{}」；请继续追问以接着完成", next.text
+        )
     } else {
-        "已达执行轮次上限，请基于已完成的工具结果给出阶段性结论、已发现的问题与未完成事项，不要调用工具。".into()
+        "任务未收尾：已达执行轮次上限，请继续追问以推进".into()
     };
-    messages.push(json!({ "role": "user", "content": wrap_prompt }));
-    let mut wrap_cb = ChatCallbacks {
-        on_delta: &mut callbacks.on_delta,
-        on_reasoning: &mut callbacks.on_reasoning,
-    };
-    match llm::stream_chat_with_tools(
-        base,
-        api_key,
-        model,
-        &messages,
-        Value::Null,
-        &mut wrap_cb,
-        &mut |_| {},
-        Arc::clone(&cancel),
-        idle,
-    )
-    .await
-    {
-        Ok(t) if !t.trim().is_empty() => {
-            if goal_exhausted {
-                (true, t)
-            } else if let Some((next, count)) = next_incomplete_step(&crate::core::todo::load()) {
-                let notice = format!(
-                    "\n\n[已达轮次上限，任务尚未收尾：清单仍有 {count} 项未完成，下一步为「{}」；请继续追问以推进。]",
-                    next.text
-                );
-                start_first_pending_todo(app);
-                (true, format!("{}{}", t.trim_end(), notice))
-            } else {
-                complete_todos(app);
-                (true, t)
-            }
-        }
-        _ => (false, max_turns_exhausted_message().into()),
-    }
+    (false, reason)
 }
 
 /// 本轮工具调用签名：按名称与参数前 160 字排序拼接。
@@ -1525,9 +1478,6 @@ fn compact_messages(messages: &mut [Value], budget: usize, keep_recent: usize) -
     folded
 }
 
-/// 任务模式清单未完成时的续跑上限。
-const TASK_COMPLETION_RETRY_MAX: usize = 16;
-
 /// 找出第一个未完成步骤与未完成总数：优先进行中步骤，其次第一个待办。
 fn next_incomplete_step(
     todo: &crate::core::todo::TodoState,
@@ -1660,10 +1610,6 @@ fn goal_wrapup_text(goal: &crate::core::goal::GoalState) -> String {
             "<goal_blocked>\nObjective: {objective}\nBlocked: {reason}\n目标已标记阻塞，本次自主运行结束。请向用户说明已完成部分、具体阻塞条件与尝试过的路径，以及继续所需条件；只陈述会话内已证实的事实，不再调用工具。\n</goal_blocked>"
         )
     }
-}
-
-fn max_turns_exhausted_message() -> &'static str {
-    "已达最大工具轮次，任务未收尾；请继续追问以基于已有结果给出最终结论。"
 }
 
 fn last_text_str(msg: &Value) -> String {
