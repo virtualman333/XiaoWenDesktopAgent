@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>小问助手 · 会动手的 Windows 桌面 AI 智能体</title>
+<meta name="description" content="小问助手 XiaoWenDesktopAgent：Windows only 的桌面 AI 智能体，Tauri v2 + Rust + Vue 3，13 个内置工具，支持任务、目标、问答三种模式与长程自主目标执行。">
+<meta property="og:title" content="小问助手 · 会动手的 Windows 桌面 AI 智能体">
+<meta property="og:description" content="从短问答到长程自主目标执行，一个真正能读文件、改代码、跑命令、管任务的本地桌面智能体。">
+<meta property="og:image" content="assets/xiaowen-logo.png">
+<meta name="theme-color" content="#7166f0">
+<style>
+:root{
+  --bg:#f8f8fc; --surface:#ffffff; --surface-2:#f2f1fa; --border:#e6e4f0;
+  --text:#1c1b2a; --muted:#6b697e; --brand:#7166f0; --brand-2:#9b7bff;
+  --brand-soft:#efedff; --ok:#22b66b; --shadow:0 18px 50px -24px rgba(45,38,110,.28);
+  --code-bg:#f3f2fa; --radius:18px;
+}
+html.dark{
+  --bg:#0e0d17; --surface:#171623; --surface-2:#201e30; --border:#2d2b42;
+  --text:#f1f0fa; --muted:#a09db8; --brand:#8a80ff; --brand-2:#b79cff;
+  --brand-soft:#272344; --ok:#3dd68c; --shadow:0 22px 60px -24px rgba(0,0,0,.7);
+  --code-bg:#1c1a2b;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);line-height:1.65;-webkit-font-smoothing:antialiased}
+a{color:inherit;text-decoration:none}
+img{max-width:100%;display:block}
+.wrap{max-width:1120px;margin:0 auto;padding:0 24px}
+.btn{display:inline-flex;align-items:center;gap:9px;padding:12px 22px;border-radius:12px;font-weight:600;font-size:15px;border:1px solid transparent;cursor:pointer;transition:transform .18s,box-shadow .18s,background .18s}
+.btn:hover{transform:translateY(-2px)}
+.btn-primary{background:linear-gradient(135deg,var(--brand),var(--brand-2));color:#fff;box-shadow:0 10px 26px -10px var(--brand)}
+.btn-ghost{background:var(--surface);border-color:var(--border);color:var(--text)}
+.btn svg{width:18px;height:18px;flex:none}
+
+/* nav */
+nav{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 86%,transparent);backdrop-filter:blur(16px);border-bottom:1px solid var(--border)}
+.nav-in{display:flex;align-items:center;gap:16px;height:68px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:18px;letter-spacing:-.02em}
+.brand img{width:34px;height:34px;border-radius:10px}
+.nav-links{display:flex;gap:26px;margin-left:auto;font-size:14px;color:var(--muted);font-weight:500}
+.nav-links a:hover{color:var(--brand)}
+.nav-actions{display:flex;gap:10px;align-items:center}
+.icon-btn{width:38px;height:38px;border-radius:10px;border:1px solid var(--border);background:var(--surface);color:var(--muted);display:grid;place-items:center;cursor:pointer}
+.icon-btn:hover{color:var(--brand)}
+.icon-btn svg{width:18px;height:18px}
+.nav-cta{padding:9px 16px;font-size:14px}
+
+/* hero */
+.hero{position:relative;overflow:hidden;padding:76px 0 88px}
+.hero::before{content:"";position:absolute;inset:-160px 0 auto;height:560px;background:radial-gradient(60% 70% at 50% 0%,color-mix(in srgb,var(--brand) 18%,transparent),transparent 70%);pointer-events:none}
+.hero-grid{display:grid;grid-template-columns:1.05fr .95fr;gap:56px;align-items:center;position:relative}
+.eyebrow{display:inline-flex;align-items:center;gap:8px;padding:6px 14px;border-radius:999px;background:var(--brand-soft);color:var(--brand);font-size:13px;font-weight:700;margin-bottom:22px}
+.eyebrow .dot{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 4px color-mix(in srgb,var(--ok) 22%,transparent)}
+h1{font-size:clamp(38px,5vw,60px);line-height:1.12;letter-spacing:-.035em;margin:0 0 20px;font-weight:850}
+h1 .grad{background:linear-gradient(120deg,var(--brand),var(--brand-2));-webkit-background-clip:text;background-clip:text;color:transparent}
+.lead{font-size:18px;color:var(--muted);max-width:540px;margin:0 0 28px}
+.cta-row{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:26px}
+.badges{display:flex;flex-wrap:wrap;gap:8px}
+.badge{font-size:12px;font-weight:600;padding:5px 11px;border-radius:8px;background:var(--surface);border:1px solid var(--border);color:var(--muted)}
+.version-badge{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 35%,var(--border))}
+
+/* mock window */
+.mock{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);overflow:hidden;position:relative}
+.mock-bar{display:flex;align-items:center;gap:7px;padding:13px 16px;border-bottom:1px solid var(--border);background:var(--surface-2)}
+.mock-bar i{width:10px;height:10px;border-radius:50%;display:block}
+.mock-bar i:nth-child(1){background:#ff5f57}.mock-bar i:nth-child(2){background:#febc2e}.mock-bar i:nth-child(3){background:#28c840}
+.mock-bar span{margin-left:10px;font-size:12px;color:var(--muted);font-weight:600}
+.mock-body{padding:20px;display:flex;flex-direction:column;gap:14px}
+.msg{font-size:13.5px;line-height:1.6}
+.msg.user{align-self:flex-end;background:var(--brand);color:#fff;padding:10px 14px;border-radius:14px 14px 4px 14px;max-width:86%}
+.msg.ai{background:var(--surface-2);padding:12px 14px;border-radius:14px 14px 14px 4px;max-width:94%}
+.steps{border-left:2px solid var(--border);padding-left:12px;margin:10px 0;display:flex;flex-direction:column;gap:7px;font-size:12px;color:var(--muted)}
+.step{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.step .path{color:var(--brand);font-weight:600;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+.step .add{color:var(--ok);font-weight:700}
+.step .tag{padding:1px 6px;border-radius:5px;background:var(--brand-soft);color:var(--brand);font-size:11px;font-weight:700}
+.pet-float{position:absolute;right:-22px;bottom:-26px;width:112px;height:112px;border-radius:26px;background:var(--surface);border:1px solid var(--border);box-shadow:var(--shadow);padding:8px;transform:rotate(6deg)}
+.pet-float img{width:100%;height:100%;object-fit:contain}
+
+/* sections */
+section{padding:84px 0}
+.sec-head{text-align:center;max-width:640px;margin:0 auto 48px}
+.sec-head .kicker{font-size:13px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;color:var(--brand);margin-bottom:10px}
+h2{font-size:clamp(28px,3.4vw,40px);letter-spacing:-.03em;margin:0 0 12px;line-height:1.2}
+.sec-head p{color:var(--muted);margin:0;font-size:16px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:26px;transition:transform .2s,box-shadow .2s,border-color .2s}
+.card:hover{transform:translateY(-4px);box-shadow:var(--shadow);border-color:color-mix(in srgb,var(--brand) 40%,var(--border))}
+.card .ico{width:44px;height:44px;border-radius:12px;background:var(--brand-soft);color:var(--brand);display:grid;place-items:center;margin-bottom:16px}
+.card .ico svg{width:22px;height:22px}
+.card h3{margin:0 0 8px;font-size:17px;letter-spacing:-.01em}
+.card p{margin:0;color:var(--muted);font-size:14px}
+.alt{background:var(--surface-2);border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+
+/* modes */
+.modes{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.mode{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:28px;position:relative;overflow:hidden}
+.mode::after{content:"";position:absolute;top:0;left:0;right:0;height:3px;background:linear-gradient(90deg,var(--brand),var(--brand-2));opacity:.85}
+.mode .num{font-size:12px;font-weight:800;color:var(--brand);letter-spacing:.1em}
+.mode h3{margin:8px 0 10px;font-size:20px}
+.mode p{color:var(--muted);font-size:14px;margin:0}
+
+/* tools */
+.chips{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;max-width:900px;margin:0 auto}
+.chip{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13px;padding:9px 14px;border-radius:10px;background:var(--surface);border:1px solid var(--border);color:var(--text)}
+.chip b{color:var(--brand);font-weight:700}
+.tools-note{text-align:center;color:var(--muted);font-size:14px;margin:26px auto 0;max-width:680px}
+
+/* steps */
+.steps-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:22px;counter-reset:s}
+.how{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:28px;position:relative}
+.how::before{counter-increment:s;content:counter(s);position:absolute;top:20px;right:24px;font-size:40px;font-weight:900;color:var(--brand-soft);line-height:1}
+.how h3{margin:0 0 8px;font-size:18px}
+.how p{margin:0;color:var(--muted);font-size:14px}
+.how code{background:var(--code-bg);padding:2px 6px;border-radius:5px;font-size:12.5px;color:var(--brand)}
+
+/* download banner */
+.dl{background:linear-gradient(135deg,var(--brand),var(--brand-2));border-radius:24px;padding:48px;color:#fff;display:flex;align-items:center;justify-content:space-between;gap:32px;flex-wrap:wrap;box-shadow:0 24px 60px -24px var(--brand)}
+.dl h2{margin:0 0 10px;color:#fff}
+.dl p{margin:0;opacity:.9;max-width:560px}
+.dl .btn-primary{background:#fff;color:var(--brand);box-shadow:none}
+.dl .btn-ghost{background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.35);color:#fff}
+
+footer{border-top:1px solid var(--border);padding:36px 0;color:var(--muted);font-size:13px}
+.foot-in{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap;align-items:center}
+.foot-in a:hover{color:var(--brand)}
+@media(max-width:900px){
+  .hero-grid,.grid,.modes,.steps-grid{grid-template-columns:1fr}
+  .nav-links{display:none}
+  .hero{padding:52px 0 68px}
+  .pet-float{width:86px;height:86px;right:-8px;bottom:-18px}
+  section{padding:64px 0}
+  .dl{padding:32px}
+}
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="wrap nav-in">
+    <a class="brand" href="#top"><img src="assets/xiaowen-logo.png" alt="小问助手">小问助手</a>
+    <div class="nav-links">
+      <a href="#features">能力</a>
+      <a href="#modes">三种模式</a>
+      <a href="#tools">内置工具</a>
+      <a href="#start">开始使用</a>
+    </div>
+    <div class="nav-actions">
+      <button class="icon-btn" id="themeBtn" title="切换亮暗主题" aria-label="切换亮暗主题">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+      </button>
+      <a class="btn btn-primary nav-cta" href="#download">下载安装包</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="wrap hero-grid">
+    <div>
+      <div class="eyebrow"><span class="dot"></span> Windows 桌面 AI 智能体 · 开源</div>
+      <h1>不只是聊天，<br><span class="grad">会动手的桌面智能体</span></h1>
+      <p class="lead">小问助手（XiaoWenDesktopAgent）通过 OpenAI 兼容接口驱动本地工具循环：读文件、改代码、跑命令、管理任务与定时计划。从一句话的短问答，到持续多轮自主推进的长程目标，它都在你的桌面上完成。</p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="#download">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 17v3h16v-3"/></svg>
+          下载最新版 <span id="heroVer">v3.3.4</span>
+        </a>
+        <a class="btn btn-ghost" href="https://github.com/virtualman333/XiaoWenDesktopAgent" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.4c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.2 1.77 1.2 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.7 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11 11 0 0 1 5.8 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.43-2.69 5.4-5.25 5.69.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>
+          查看 GitHub 仓库
+        </a>
+      </div>
+      <div class="badges">
+        <span class="badge version-badge">最新 v3.3.4</span>
+        <span class="badge">Windows only</span>
+        <span class="badge">Tauri v2</span>
+        <span class="badge">Rust</span>
+        <span class="badge">Vue 3 · TS · Tailwind v4</span>
+        <span class="badge">签名自动更新</span>
+      </div>
+    </div>
+
+    <div class="mock" aria-label="界面示意">
+      <div class="mock-bar"><i></i><i></i><i></i><span>小问助手 · 任务模式</span></div>
+      <div class="mock-body">
+        <div class="msg user">帮我检查 UI 里的过程面板，改成能显示文件路径和 diff 统计的时间线，然后跑通验收</div>
+        <div class="msg ai">
+          已拆解步骤并执行：
+          <div class="steps">
+            <div class="step"><span class="tag">读取</span><span class="path">src/components/ProcessPanel.vue</span></div>
+            <div class="step"><span class="tag">编辑</span><span class="path">src/components/ProcessPanel.vue</span><span class="add">+64 -18</span></div>
+            <div class="step"><span class="tag">编辑</span><span class="path">src/style.css</span><span class="add">+12 -0</span></div>
+            <div class="step"><span class="tag">命令</span>vue-tsc --noEmit · 16/16 tests · vite build ✓</div>
+          </div>
+          <span class="tag">深度思考</span> 已记录结构化步骤与语义色，验收全部通过。
+        </div>
+        <div class="msg user">发版吧</div>
+        <div class="msg ai">已同步版本至 3.3.4，提交、打 tag 并上传签名安装包与 latest.json ✓</div>
+      </div>
+      <div class="pet-float"><img src="assets/xiaowen-pet.png" alt="小问桌宠"></div>
+    </div>
+  </div>
+</header>
+
+<section id="features">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="kicker">Why 小问</div>
+      <h2>为「真正把活干完」而设计</h2>
+      <p>不是一个只输出文字的对话框，而是一套带状态机、工具循环、任务清单与持久目标的本地执行引擎。</p>
+    </div>
+    <div class="grid">
+      <div class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4m0 12v4M2 12h4m12 0h4M5 5l3 3m8 8 3 3M19 5l-3 3M8 16l-3 3"/><circle cx="12" cy="12" r="3"/></svg></div><h3>Agent 工具循环</h3><p>13 个内置工具，流式 tool_calls 解析、多轮回填、瞬态错误重试与上下文预算折叠，让模型真正操作你的工作目录。</p></div>
+      <div class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div><h3>长程目标模式</h3><p>设定目标后按 DSH 目标语义持久跟踪 objective，逐轮续行直至收集到达成证据；不设自动轮次上限或停滞止损。</p></div>
+      <div class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></div><h3>多工作空间</h3><p>多空间隔离会话，每个空间可绑定多个工作目录；新建或已有空间都能随时选择、更改目录，互不串扰。</p></div>
+      <div class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></div><h3>结构化过程时间线</h3><p>动作图标、文件路径、+n/-m diff 统计、失败徽标与可折叠详情，常显「深度思考」分段，每一步都看得清清楚楚。</p></div>
+      <div class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="M9 12h6M9 16h4"/></svg></div><h3>队列、插话与 TODO</h3><p>多条任务串行执行，随时插话、删除、排序；持久 TODO 清单驱动进度，全部完成才允许交付结论。</p></div>
+      <div class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0-6 6c0 3 2 4 2 7h8c0-3 2-4 2-7a6 6 0 0 0-6-6Z"/><path d="M9 20h6M10 23h4"/></svg></div><h3>记忆与定时任务</h3><p>字符 bigram 相关度检索与赞踩反馈沉淀风格约定；一次性 / 每天 / 每周 / 间隔任务到点自动激活并交给 Agent 执行。</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="modes" class="alt">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="kicker">Three Modes</div>
+      <h2>三种模式，按需切换</h2>
+      <p>同一桌面入口，覆盖从快速答疑到无人值守的长程执行。</p>
+    </div>
+    <div class="modes">
+      <div class="mode"><div class="num">01 / TASK</div><h3>任务模式</h3><p>调用工具、分步执行、交付完整产物。使用 TODO 维护进度，可先输出计划再由用户触发执行，清单未完成时状态机持续要求推进。</p></div>
+      <div class="mode"><div class="num">02 / GOAL</div><h3>目标模式</h3><p>面向需要大量轮次与 Tokens 的大任务。设定一个目标后持续自主执行，状态保存在 goal.json，只有收集到达成证据才结束。</p></div>
+      <div class="mode"><div class="num">03 / CHAT</div><h3>问答模式</h3><p>直接、简洁地回答，不调用工具，快速响应。查个概念、问段代码，不必启动完整执行链路。</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="tools">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="kicker">Built-in Tools</div>
+      <h2>13 个内置工具，覆盖本地开发全流程</h2>
+      <p>文件读写与精确编辑、命令执行、目录检索、屏幕截图、任务清单、目标状态与定时编排，全部在 Rust 后端统一调度。</p>
+    </div>
+    <div class="chips">
+      <span class="chip"><b>exec_command</b> PowerShell</span>
+      <span class="chip"><b>read_file</b> 分段读取</span>
+      <span class="chip"><b>write_file</b> 原子写入</span>
+      <span class="chip"><b>edit_file</b> 精确替换</span>
+      <span class="chip"><b>list_dir</b> 目录列表</span>
+      <span class="chip"><b>search_files</b> 通配搜索</span>
+      <span class="chip"><b>get_system_info</b> 系统信息</span>
+      <span class="chip"><b>screenshot</b> 屏幕截图</span>
+      <span class="chip"><b>todo_write</b> 清单更新</span>
+      <span class="chip"><b>todo_read</b> 清单读取</span>
+      <span class="chip"><b>goal_update</b> 目标状态</span>
+      <span class="chip"><b>schedule_task</b> 定时编排</span>
+      <span class="chip"><b>wait_for_wake</b> 异步唤醒</span>
+    </div>
+    <p class="tools-note">另支持 Ctrl+V 粘贴图片与视频、Markdown 渲染、Win32 原生托盘、可拖拽透明桌宠、全局热键、防休眠、开机自启、网络代理与亮暗主题。</p>
+  </div>
+</section>
+
+<section id="start" class="alt">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="kicker">Get Started</div>
+      <h2>三步开始使用</h2>
+      <p>配置保存在用户主目录的 <code>小问助手/</code>，接口地址、API Key、模型与工作空间都在界面里管理。</p>
+    </div>
+    <div class="steps-grid">
+      <div class="how"><h3>下载并安装</h3><p>获取最新签名的 NSIS 安装包 <code>xiaowen-assistant_3.3.4_x64-setup.exe</code>，双击安装；后续启动会自动检查签名更新。</p></div>
+      <div class="how"><h3>接入模型</h3><p>在设置页填入任意 OpenAI 兼容接口的 <code>Base URL</code>、<code>API Key</code> 与模型名，API Key 在界面中打码显示。</p></div>
+      <div class="how"><h3>建空间，开干活</h3><p>新建或编辑工作空间并绑定工作目录，然后切到任务 / 目标 / 问答模式，从托盘或桌宠随时唤起。</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="download">
+  <div class="wrap">
+    <div class="dl">
+      <div>
+        <h2>把小问装上桌面</h2>
+        <p>Windows x64 · 当前最新版 <strong id="dlVer">v3.3.4</strong> · 安装包经 Tauri 签名，内置自动更新。源码、更新日志与历史版本全部在 GitHub Releases 开放。</p>
+      </div>
+      <div class="cta-row" style="margin:0">
+        <a class="btn btn-primary" id="dlBtn" href="https://github.com/virtualman333/XiaoWenDesktopAgent/releases/latest/download/xiaowen-assistant_3.3.4_x64-setup.exe">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 17v3h16v-3"/></svg>
+          下载 Windows 安装包
+        </a>
+        <a class="btn btn-ghost" href="https://github.com/virtualman333/XiaoWenDesktopAgent/releases" target="_blank" rel="noopener">全部版本</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap foot-in">
+    <div><strong>小问助手</strong> · XiaoWenDesktopAgent — Windows 桌面 AI 智能体</div>
+    <div>
+      <a href="https://github.com/virtualman333/XiaoWenDesktopAgent" target="_blank" rel="noopener">GitHub</a> ·
+      <a href="https://github.com/virtualman333/XiaoWenDesktopAgent#readme" target="_blank" rel="noopener">文档</a> ·
+      <a href="https://github.com/virtualman333/XiaoWenDesktopAgent/releases" target="_blank" rel="noopener">Releases</a>
+    </div>
+  </div>
+</footer>
+
+<script>
+(function(){
+  var root=document.documentElement;
+  var saved=localStorage.getItem('xw-theme');
+  if(saved==='dark'||(!saved&&window.matchMedia('(prefers-color-scheme: dark)').matches))root.classList.add('dark');
+  document.getElementById('themeBtn').addEventListener('click',function(){
+    var dark=root.classList.toggle('dark');
+    localStorage.setItem('xw-theme',dark?'dark':'light');
+  });
+  // 用 releases/latest/download/latest.json 动态同步最新版本与下载链接（失败时保留内置 3.3.4）
+  fetch('https://github.com/virtualman333/XiaoWenDesktopAgent/releases/latest/download/latest.json')
+    .then(function(r){return r.ok?r.json():null})
+    .then(function(d){
+      if(!d||!d.version)return;
+      var v=String(d.version).replace(/^v/,'');
+      document.getElementById('heroVer').textContent='v'+v;
+      document.getElementById('dlVer').textContent='v'+v;
+      document.querySelectorAll('.version-badge').forEach(function(el){el.textContent='最新 v'+v});
+      if(d.url)document.getElementById('dlBtn').href=d.url;
+    }).catch(function(){});
+})();
+</script>
+</body>
+</html>
