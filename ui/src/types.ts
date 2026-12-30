@@ -213,6 +213,25 @@ export interface ScheduleData {
   items: ScheduleItem[]
 }
 
+export interface SkillEntry {
+  id: string
+  name: string
+  description: string
+  path: string
+  sourceDir: string
+  scope: 'user' | 'project' | 'session'
+  enabled: boolean
+}
+
+export interface McpServerInfo {
+  id: string
+  name: string
+  scope?: 'user' | 'project' | 'session' | null
+  connected: boolean
+  toolCount: number
+  error?: string | null
+}
+
 export interface ScheduleFiredPayload {
   id: string
   title: string

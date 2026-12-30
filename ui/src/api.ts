@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event'
 import type {
   ChatMode,
   Bootstrap,
+  McpServerInfo,
   MemoryData,
   TodoState,
   AgentSessionState,
@@ -14,6 +15,7 @@ import type {
   ReasoningPayload,
   ScheduleData,
   ScheduleFiredPayload,
+  SkillEntry,
   ToolRequestPayload,
   ToolResultPayload,
   UiChatMessage,
@@ -39,6 +41,14 @@ export const api = {
   wakeTask: (taskId: string, result?: string) =>
     invoke<string>('wake_task', { taskId, result }),
   goalClear: (sessionId: string) => invoke<void>('goal_clear', { sessionId }),
+  skillList: (workspaceDirs: string[]) =>
+    invoke<SkillEntry[]>('skill_list', { workspaceDirs }),
+  mcpStatus: () => invoke<McpServerInfo[]>('mcp_status'),
+  mcpReload: (workspaceDirs: string[]) =>
+    invoke<string[]>('mcp_reload', { workspaceDirs }),
+  trustProjectDir: (dir: string) => invoke<void>('trust_project_dir', { dir }),
+  setScopeDisabled: (kind: 'skill' | 'mcp', id: string, disabled: boolean) =>
+    invoke<void>('set_scope_disabled', { kind, id, disabled }),
   enhancePrompt: (text: string) => invoke<string>('enhance_prompt', { text }),
   openExternal: (url: string) => invoke<void>('open_external', { url }),
   todoList: () => invoke<TodoState>('todo_list'),

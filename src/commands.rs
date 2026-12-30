@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -23,6 +23,12 @@ use crate::core::llm::{
 use crate::core::memory;
 use crate::core::tools::{self, Risk};
 
+#[derive(Debug, Default)]
+pub struct SessionDisabled {
+    pub skills: HashSet<String>,
+    pub mcp: HashSet<String>,
+}
+
 pub struct AppState {
     pub store: Mutex<ConfigStore>,
     pub cfg: Mutex<Value>,
@@ -34,6 +40,10 @@ pub struct AppState {
     pub pending_approvals: Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>,
     /// 挂起等待异步唤醒的任务：task_id -> 唤醒信号通道
     pub wake_waiters: Arc<Mutex<HashMap<String, oneshot::Sender<String>>>>,
+    /// 当前工作空间的 MCP 客户端管理
+    pub mcp: Arc<crate::core::mcp::McpManager>,
+    /// 会话级临时禁用名单（不落盘）
+    pub session_disabled: Arc<Mutex<SessionDisabled>>,
     /// 串行化所有 config.json 读-改-写，避免主窗与宠物窗并发覆盖
     pub cfg_write: Mutex<()>,
 }
@@ -52,6 +62,8 @@ impl AppState {
             hotkey_error: Arc::new(Mutex::new(None)),
             pending_approvals: Arc::new(Mutex::new(HashMap::new())),
             wake_waiters: Arc::new(Mutex::new(HashMap::new())),
+            mcp: Arc::new(crate::core::mcp::McpManager::default()),
+            session_disabled: Arc::new(Mutex::new(SessionDisabled::default())),
             cfg_write: Mutex::new(()),
         })
     }
@@ -383,6 +395,80 @@ pub fn schedule_delete(id: String) -> Result<crate::core::schedule::ScheduleData
     Ok(crate::core::schedule::load())
 }
 
+// ---- 技能与 MCP ----
+#[tauri::command]
+pub fn skill_list(
+    state: State<'_, AppState>,
+    workspace_dirs: Vec<String>,
+) -> Vec<crate::core::skill::SkillEntry> {
+    let ctx = skill_context_for(&state, &workspace_dirs);
+    crate::core::skill::discover(&ctx)
+}
+
+#[tauri::command]
+pub async fn mcp_status(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::core::mcp::McpServerInfo>, String> {
+    Ok(state.mcp.info().await)
+}
+
+#[tauri::command]
+pub async fn mcp_reload(
+    state: State<'_, AppState>,
+    workspace_dirs: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let cfg = state.cfg.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let ctx = skill_context_for(&state, &workspace_dirs);
+    let disabled = mcp_disabled_for(&state, &cfg);
+    state.mcp.invalidate();
+    Ok(state.mcp.reload(&cfg, &ctx.workspace_dirs, &ctx.trusted_dirs, &disabled).await)
+}
+
+#[tauri::command]
+pub fn trust_project_dir(state: State<'_, AppState>, dir: String) -> Result<(), String> {
+    let path = std::fs::canonicalize(&dir).map_err(|e| e.to_string())?;
+    let _write = state.cfg_write.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cfg = state.cfg.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut list: Vec<String> = cfg
+        .get("trustedProjectDirs")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    let s = path.to_string_lossy().into_owned();
+    if !list.contains(&s) {
+        list.push(s);
+    }
+    cfg["trustedProjectDirs"] = Value::Array(list.into_iter().map(Value::String).collect());
+    state
+        .store
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .save(&cfg)?;
+    *state.cfg.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
+    state.mcp.invalidate();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_scope_disabled(
+    state: State<'_, AppState>,
+    kind: String,
+    id: String,
+    disabled: bool,
+) {
+    let mut slot = state
+        .session_disabled
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let set = if kind == "mcp" { &mut slot.mcp } else { &mut slot.skills };
+    if disabled {
+        set.insert(id);
+    } else {
+        set.remove(&id);
+    }
+    state.mcp.invalidate();
+}
+
 #[tauri::command]
 pub fn open_external(app: AppHandle, url: String) -> Result<(), String> {
     if !url.starts_with("http://") && !url.starts_with("https://") {
@@ -598,6 +684,33 @@ pub fn approve_tool(
     Ok(())
 }
 
+/// 合并配置中的信任目录/禁用名单与会话级禁用名单，构造当前请求的技能作用域上下文。
+fn skill_context_for(state: &AppState, workspace_dirs: &[String]) -> crate::core::skill::SkillContext {
+    let mut ctx = crate::core::skill::SkillContext::current();
+    ctx.workspace_dirs = workspace_dirs.iter().map(PathBuf::from).collect();
+    let session = state
+        .session_disabled
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    ctx.disabled.extend(session.skills.iter().cloned());
+    ctx
+}
+
+/// MCP 禁用名单：用户级 config.json 与会话级合并。
+fn mcp_disabled_for(state: &AppState, cfg: &Value) -> HashSet<String> {
+    let mut disabled: HashSet<String> = cfg
+        .get("disabledMcpServers")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    let session = state
+        .session_disabled
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    disabled.extend(session.mcp.iter().cloned());
+    disabled
+}
+
 fn cancel_current(state: &AppState) {
     if let Some(c) = state.cancel.lock().unwrap_or_else(|e| e.into_inner()).take() {
         c.store(true, Ordering::Relaxed);
@@ -678,7 +791,7 @@ pub async fn send_chat(
         cancel_current(&state);
     };
     let goal_mode = mode == "goal";
-    let (base, api_key, model, user_system, agent_on, full_access, goal_rounds, memory_on, memory_auto, memory_max) = {
+    let (base, api_key, model, user_system, agent_on, full_access, goal_rounds, agent_use_skills, agent_use_mcp, cfg_snapshot, memory_on, memory_auto, memory_max) = {
         let cfg = state.cfg.lock().unwrap_or_else(|e| e.into_inner());
         // 仅作为目标状态里的进度参考值，不再限制实际执行轮数
         let goal_rounds = cfg
@@ -696,6 +809,9 @@ pub async fn send_chat(
                 && bool_of(&cfg, "agentUseTools", true),
             bool_of(&cfg, "fullAccess", true),
             goal_rounds,
+            bool_of(&cfg, "agentUseSkills", true),
+            bool_of(&cfg, "agentUseMcp", true),
+            cfg.clone(),
             memory_enabled(&cfg),
             bool_of(&cfg, "memoryAutoExtract", true),
             memory_max_items(&cfg),
@@ -720,6 +836,14 @@ pub async fn send_chat(
         system_text.push_str("\n当前工作空间绑定的工作目录（相对路径以第一个目录为基准）：");
         for d in &workspace_dirs {
             system_text.push_str(&format!("\n- {d}"));
+        }
+    }
+    let skill_ctx = skill_context_for(&state, &workspace_dirs);
+    if agent_on && agent_use_skills {
+        let section = crate::core::skill::prompt_section(&crate::core::skill::discover(&skill_ctx));
+        if !section.is_empty() {
+            system_text.push('\n');
+            system_text.push_str(&section);
         }
     }
     // 检索相关记忆并注入 system prompt，命中计数写回实现权重进化
@@ -795,8 +919,21 @@ pub async fn send_chat(
     let sent_at = Instant::now();
     let sid = session_id;
     let tid = task_id;
+    let mcp = Arc::clone(&state.mcp);
+    let mcp_disabled = mcp_disabled_for(&state, &cfg_snapshot);
 
     tokio::spawn(async move {
+        let warnings = mcp
+            .reload(
+                &cfg_snapshot,
+                &skill_ctx.workspace_dirs,
+                &skill_ctx.trusted_dirs,
+                &mcp_disabled,
+            )
+            .await;
+        for w in warnings {
+            crate::core::logger::warn(format!("[MCP] {w}"));
+        }
         let delta_app = app.clone();
         let reason_app = app.clone();
         let sid_delta = sid.clone();
@@ -844,6 +981,10 @@ pub async fn send_chat(
                 Arc::clone(&cancel),
                 idle,
                 goal_mode,
+                skill_ctx,
+                agent_use_skills,
+                agent_use_mcp,
+                mcp,
             )
             .await
         } else {
@@ -909,6 +1050,10 @@ async fn run_agent_loop<F, G>(
     cancel: Arc<AtomicBool>,
     idle: Duration,
     goal_mode: bool,
+    skill_ctx: crate::core::skill::SkillContext,
+    agent_use_skills: bool,
+    agent_use_mcp: bool,
+    mcp: Arc<crate::core::mcp::McpManager>,
 ) -> (bool, String)
 where
     F: FnMut(&str) + Send,
@@ -926,6 +1071,11 @@ where
     );
     let _ = agent_state::save(&agent);
     let _ = app.emit("agent-state", &agent);
+    let mcp_defs = if agent_use_mcp {
+        mcp.definitions().await
+    } else {
+        Vec::new()
+    };
     let mut turn = 0usize;
     loop {
         turn += 1;
@@ -941,7 +1091,7 @@ where
         }
         // DSH 目标模式：每轮准入一个 <goal_round>（或终局指令），目标完成前不交付
         let mut goal_terminal = false;
-        let mut goal_tools = tools::tools_schema();
+        let mut goal_tools = tools::all_definitions(agent_use_skills, &mcp_defs);
         if goal_mode {
             let mut g = crate::core::goal::load();
             agent.goal = g.clone();
@@ -1208,7 +1358,7 @@ where
                 let _ = app.emit("agent-state", &agent);
                 await_wake(app, sid, tid, &call.arguments, &wake_waiters, &cancel).await
             } else {
-                match tools::execute_tool_with_dirs(&call.name, &call.arguments, &workspace_dirs).await {
+                match tools::execute_any(&call.name, &call.arguments, &workspace_dirs, &skill_ctx, &mcp).await {
                     Ok(o) => (true, o),
                     Err(e) => (false, e),
                 }

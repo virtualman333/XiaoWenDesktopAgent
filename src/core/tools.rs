@@ -245,8 +245,10 @@ pub fn is_high_risk_command(command: &str) -> bool {
 pub fn classify_risk(name: &str, args: &Value) -> Risk {
     match name {
         "get_system_info" | "list_dir" | "read_file" | "search_files" | "screenshot"
-        | "todo_write" | "todo_read" | "goal_update" | "schedule_task" | "wait_for_wake" => Risk::Low,
+        | "todo_write" | "todo_read" | "goal_update" | "schedule_task" | "wait_for_wake"
+        | "load_skill" => Risk::Low,
         "write_file" | "edit_file" => Risk::Medium,
+        name if crate::core::mcp::is_mcp_tool(name) => Risk::Medium,
         "exec_command" => {
             let cmd = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
             if is_high_risk_command(cmd) {
@@ -296,6 +298,12 @@ pub fn summarize(name: &str, args: &Value) -> String {
             .chars()
             .take(120)
             .collect(),
+        "load_skill" => args
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        name if crate::core::mcp::is_mcp_tool(name) => name.to_string(),
         _ => String::new(),
     }
 }
@@ -701,6 +709,66 @@ fn screenshot_data_url() -> Result<String, String> {
 #[cfg(not(target_os = "windows"))]
 fn screenshot_data_url() -> Result<String, String> {
     Err("截图仅支持 Windows".into())
+}
+
+/// 按需加载技能指令的工具声明（受 agentUseSkills 开关控制）。
+pub fn skill_definition() -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": "load_skill",
+            "description": "读取某个技能的完整指令（SKILL.md）。先根据系统提示中的技能清单判断适用性，再调用本工具读取并按其要求执行。",
+            "parameters": {
+                "type": "object",
+                "properties": { "id": { "type": "string", "description": "技能 id" } },
+                "required": ["id"]
+            }
+        }
+    })
+}
+
+/// 聚合内置工具、技能工具与当前工作空间的 MCP 工具定义。
+pub fn all_definitions(
+    include_skill: bool,
+    mcp_defs: &[(String, crate::core::mcp::McpToolInfo)],
+) -> Value {
+    let mut list = match tools_schema() {
+        Value::Array(arr) => arr,
+        _ => Vec::new(),
+    };
+    if include_skill {
+        list.push(skill_definition());
+    }
+    for (server_id, tool) in mcp_defs {
+        list.push(crate::core::mcp::function_definition(server_id, tool));
+    }
+    Value::Array(list)
+}
+
+/// 统一执行入口：按工具名前缀分发到技能、MCP 或内置工具。
+pub async fn execute_any(
+    name: &str,
+    args: &Value,
+    dirs: &[String],
+    skill_ctx: &crate::core::skill::SkillContext,
+    mcp: &crate::core::mcp::McpManager,
+) -> Result<String, String> {
+    if name == "load_skill" {
+        let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if id.is_empty() {
+            return Err("缺少参数：id".into());
+        }
+        return crate::core::skill::load_skill(skill_ctx, id)
+            .ok_or_else(|| format!("技能不存在或已被禁用：{id}"));
+    }
+    if crate::core::mcp::is_mcp_tool(name) {
+        let (server_id, original_name) = mcp
+            .find_tool(name)
+            .await
+            .ok_or_else(|| format!("MCP 工具不存在或未连接：{name}"))?;
+        return mcp.call(&server_id, &original_name, args.clone()).await;
+    }
+    execute_tool_with_dirs(name, args, dirs).await
 }
 
 #[cfg(test)]

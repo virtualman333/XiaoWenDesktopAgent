@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import {
   ArrowDown,
   ArrowUp,
+  Blocks,
   Brain,
   Check,
   Clock,
@@ -19,7 +20,7 @@ import {
 } from '@lucide/vue'
 import { api } from '../api'
 import { moveModel, sortModels } from '../models'
-import type { MemoryData, ScheduleData, ScheduleItem } from '../types'
+import type { McpServerInfo, MemoryData, ScheduleData, ScheduleItem, SkillEntry } from '../types'
 
 const props = defineProps<{
   open: boolean
@@ -44,12 +45,13 @@ const emit = defineEmits<{
   removeWorkspaceDir: [dir: string]
 }>()
 
-type Category = 'general' | 'permission' | 'memory' | 'schedule' | 'model' | 'update' | 'about'
+type Category = 'general' | 'permission' | 'memory' | 'schedule' | 'integrations' | 'model' | 'update' | 'about'
 const CATEGORIES: Array<{ id: Category; label: string }> = [
   { id: 'general', label: '常规' },
   { id: 'permission', label: '权限' },
   { id: 'memory', label: '记忆与进化' },
   { id: 'schedule', label: '定时任务' },
+  { id: 'integrations', label: '技能与 MCP' },
   { id: 'model', label: '模型' },
   { id: 'update', label: '更新' },
   { id: 'about', label: '关于' },
@@ -219,8 +221,54 @@ function move(idx: number, delta: number) {
   void api.setConfig({ modelOrder: next }).then((b) => emit('saved', b.config)).catch(() => {})
 }
 
+const skills = ref<SkillEntry[]>([])
+const mcpServers = ref<McpServerInfo[]>([])
+const scopeError = ref('')
+const scopeWarnings = ref<string[]>([])
+
+async function loadIntegrations() {
+  const [s, m] = await Promise.all([
+    api.skillList(props.workspaceDirs).catch(() => [] as SkillEntry[]),
+    api.mcpStatus().catch(() => [] as McpServerInfo[]),
+  ])
+  skills.value = s
+  mcpServers.value = m
+}
+
+async function toggleScopeItem(kind: 'skill' | 'mcp', id: string, enabled: boolean) {
+  scopeError.value = ''
+  try {
+    await api.setScopeDisabled(kind, id, !enabled)
+    await loadIntegrations()
+  } catch (e) {
+    scopeError.value = String(e)
+  }
+}
+
+async function trustWorkspaceDir(dir: string) {
+  scopeError.value = ''
+  try {
+    await api.trustProjectDir(dir)
+    scopeWarnings.value = await api.mcpReload(props.workspaceDirs)
+    await loadIntegrations()
+  } catch (e) {
+    scopeError.value = String(e)
+  }
+}
+
+async function reloadMcp() {
+  scopeError.value = ''
+  try {
+    scopeWarnings.value = await api.mcpReload(props.workspaceDirs)
+    await loadIntegrations()
+  } catch (e) {
+    scopeError.value = String(e)
+  }
+}
+
 watch(active, async (v) => {
   if (v === 'memory') memoryData.value = await api.memoryList().catch(() => null)
+  if (v === 'integrations') await loadIntegrations()
 })
 
 async function setMemorySwitch(key: 'memoryEnabled' | 'memoryAutoExtract', value: boolean) {
@@ -335,13 +383,13 @@ async function save() {
           @click="active = c.id"
         >
           <component
-            :is="c.id === 'general' ? SlidersHorizontal : c.id === 'permission' ? Shield : c.id === 'memory' ? Brain : c.id === 'schedule' ? Clock : c.id === 'model' ? Sparkles : c.id === 'update' ? Download : Info"
+            :is="c.id === 'general' ? SlidersHorizontal : c.id === 'permission' ? Shield : c.id === 'memory' ? Brain : c.id === 'schedule' ? Clock : c.id === 'integrations' ? Blocks : c.id === 'model' ? Sparkles : c.id === 'update' ? Download : Info"
             :size="14"
           />
           <span>{{ c.label }}</span>
         </button>
 
-        <div class="mt-auto px-1 text-[11px]" style="color: var(--muted)">v3.3.3 · Rust</div>
+        <div class="mt-auto px-1 text-[11px]" style="color: var(--muted)">v3.4.0 · Rust</div>
       </aside>
 
       <!-- 右侧内容 -->
@@ -788,6 +836,116 @@ async function save() {
             </div>
           </template>
 
+          <!-- 技能与 MCP -->
+          <template v-else-if="active === 'integrations'">
+            <h2 class="mb-4 text-[14px] font-semibold" style="color: var(--muted)">技能与 MCP</h2>
+            <div class="flex flex-col gap-5">
+              <div>
+                <div class="mb-2 flex items-center justify-between">
+                  <span class="text-[13px] font-medium">工作目录信任</span>
+                  <button
+                    class="rounded px-2 py-0.5 text-[11px] hover:bg-[var(--hover)]"
+                    style="color: var(--brand)"
+                    @click="reloadMcp"
+                  >重新连接 MCP</button>
+                </div>
+                <div class="rounded-lg border p-1" style="background: var(--bg); border-color: var(--border)">
+                  <div
+                    v-for="d in props.workspaceDirs"
+                    :key="d"
+                    class="flex items-center gap-2 rounded-md px-2 py-1.5 text-[11px]"
+                  >
+                    <Folder :size="12" style="color: var(--muted); flex-shrink: 0" />
+                    <span class="min-w-0 flex-1 truncate" :title="d">{{ d }}</span>
+                    <button
+                      class="shrink-0 rounded px-2 py-0.5 hover:bg-[var(--hover)]"
+                      style="color: var(--brand)"
+                      @click="trustWorkspaceDir(d)"
+                    >信任此目录</button>
+                  </div>
+                  <div v-if="!props.workspaceDirs.length" class="py-2 text-center text-[11px]" style="color: var(--muted)">
+                    未绑定工作目录
+                  </div>
+                </div>
+                <div class="mt-1 text-[11px]" style="color: var(--muted)">
+                  项目级技能与 MCP 位于已信任目录的 .xiaowen/ 下；同名项目级覆盖用户级，会话级禁用仅本次会话生效
+                </div>
+              </div>
+
+              <div>
+                <div class="mb-2 text-[13px] font-medium">技能（{{ skills.length }}）</div>
+                <div class="rounded-lg border p-1" style="background: var(--bg); border-color: var(--border)">
+                  <div
+                    v-for="s in skills"
+                    :key="s.id"
+                    class="flex items-start gap-2 rounded-md px-2 py-1.5 text-[12px]"
+                  >
+                    <Blocks :size="12" class="mt-0.5 shrink-0" style="color: var(--brand)" />
+                    <div class="min-w-0 flex-1">
+                      <div class="flex items-center gap-1.5">
+                        <span class="font-medium">{{ s.name }}</span>
+                        <span class="rounded px-1.5 py-0.5 text-[10px]" style="background: var(--hover); color: var(--muted)">
+                          {{ s.scope === 'user' ? '用户级' : '项目级' }}
+                        </span>
+                      </div>
+                      <div class="mt-0.5 text-[11px]" style="color: var(--muted)">{{ s.description || s.id }}</div>
+                      <div class="mt-0.5 truncate text-[10px]" style="color: var(--muted)" :title="s.sourceDir">{{ s.sourceDir }}</div>
+                    </div>
+                    <button
+                      class="shrink-0 rounded px-2 py-0.5 text-[11px] hover:bg-[var(--hover)]"
+                      style="color: var(--muted)"
+                      @click="toggleScopeItem('skill', s.id, true)"
+                    >本次停用</button>
+                  </div>
+                  <div v-if="!skills.length" class="py-2 text-center text-[11px]" style="color: var(--muted)">
+                    暂无技能；在用户目录或已信任项目目录的 skills/id/SKILL.md 创建
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div class="mb-2 text-[13px] font-medium">MCP 服务（{{ mcpServers.length }}）</div>
+                <div class="rounded-lg border p-1" style="background: var(--bg); border-color: var(--border)">
+                  <div
+                    v-for="m in mcpServers"
+                    :key="m.id"
+                    class="flex items-start gap-2 rounded-md px-2 py-1.5 text-[12px]"
+                  >
+                    <span
+                      class="mt-1 h-[6px] w-[6px] shrink-0 rounded-full"
+                      :style="{ background: m.connected ? 'var(--ok)' : 'var(--danger)' }"
+                    />
+                    <div class="min-w-0 flex-1">
+                      <div class="flex items-center gap-1.5">
+                        <span class="font-medium">{{ m.name }}</span>
+                        <span class="rounded px-1.5 py-0.5 text-[10px]" style="background: var(--hover); color: var(--muted)">
+                          {{ m.scope === 'user' ? '用户级' : '项目级' }}
+                        </span>
+                        <span class="text-[11px]" style="color: var(--muted)">
+                          {{ m.connected ? `${m.toolCount} 个工具` : '未连接' }}
+                        </span>
+                      </div>
+                      <div v-if="m.error" class="mt-0.5 text-[11px]" style="color: var(--danger)">{{ m.error }}</div>
+                    </div>
+                    <button
+                      class="shrink-0 rounded px-2 py-0.5 text-[11px] hover:bg-[var(--hover)]"
+                      style="color: var(--muted)"
+                      @click="toggleScopeItem('mcp', m.id, true)"
+                    >本次停用</button>
+                  </div>
+                  <div v-if="!mcpServers.length" class="py-2 text-center text-[11px]" style="color: var(--muted)">
+                    暂无 MCP 服务；在设置或已信任项目目录的 .xiaowen/mcp.json 配置
+                  </div>
+                </div>
+              </div>
+
+              <div v-if="scopeError" class="text-[11px]" style="color: var(--danger)">{{ scopeError }}</div>
+              <div v-if="scopeWarnings.length" class="text-[11px]" style="color: var(--danger)">
+                {{ scopeWarnings.join('；') }}
+              </div>
+            </div>
+          </template>
+
           <!-- 模型 -->
           <template v-else-if="active === 'model'">
             <h2 class="mb-4 text-[14px] font-semibold" style="color: var(--muted)">模型</h2>
@@ -915,7 +1073,7 @@ async function save() {
               </div>
               <div class="flex items-center justify-between text-[12px]">
                 <span style="color: var(--muted)">版本</span>
-                <span>v3.3.3 · Rust / Tauri v2</span>
+                <span>v3.4.0 · Rust / Tauri v2</span>
               </div>
             </div>
           </template>
