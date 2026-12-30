@@ -156,11 +156,11 @@ function toggleDetail(key: string) {
                 {{ stepLabel(s) }}
               </span>
               <span
-                v-if="s.target"
+                v-if="s.target || s.summary"
                 class="min-w-0 max-w-full break-all font-mono text-[11.5px]"
                 style="color: var(--link)"
-                :title="s.target"
-              >{{ s.target }}</span>
+                :title="s.summary || s.target"
+              >{{ s.target || s.summary }}</span>
               <span
                 v-if="s.added !== undefined && s.added > 0"
                 class="font-mono text-[11px] font-semibold"

@@ -32,6 +32,7 @@ const emit = defineEmits<{
   renameWorkspace: [id: string, name: string]
   deleteWorkspace: [id: string]
   setWorkspaceDir: [dir: string]
+  updateWorkspaceDir: [id: string, dir: string]
   newSession: []
   select: [id: string]
   renameSession: [id: string, title: string]
@@ -379,7 +380,7 @@ function commitSessionRename() {
     </div>
 
     <div class="flex items-center justify-between px-4 pb-3 pt-2">
-      <span class="text-[11px]" style="color: var(--muted)">v3.3.2 · Rust</span>
+      <span class="text-[11px]" style="color: var(--muted)">v3.3.3 · Rust</span>
       <div class="flex items-center gap-2">
         <button
           class="flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-[var(--hover)]"

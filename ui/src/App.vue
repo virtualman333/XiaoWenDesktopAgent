@@ -353,6 +353,7 @@ onMounted(async () => {
         p.callId,
       )
       if (prev) {
+        if (!step.target && prev.target) step.target = prev.target
         if (step.added === undefined && prev.added !== undefined) step.added = prev.added
         if (step.removed === undefined && prev.removed !== undefined) step.removed = prev.removed
         if (msg?.process) {

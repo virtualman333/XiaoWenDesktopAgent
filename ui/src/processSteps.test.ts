@@ -46,6 +46,32 @@ test('失败步骤保留原始报错为可折叠详情', () => {
   assert.match(step.text, /^未能列目录/)
 })
 
+test('读取与命令操作在 summary 缺失时从参数兜底显示目标', () => {
+  const read = buildToolStep(
+    'read_file',
+    undefined,
+    { path: 'E:\\agent\\小问\\XiaoWenRust\\src\\core\\agent_state.rs' },
+    true,
+    '1: ...',
+    'call-r',
+  )
+  assert.equal(read.action, 'read')
+  assert.equal(read.label, '读取')
+  assert.equal(read.target, 'core/agent_state.rs')
+  assert.match(read.text, /读取 core\/agent_state\.rs/)
+
+  const run = buildToolStep(
+    'exec_command',
+    undefined,
+    { command: 'cargo test --lib' },
+    true,
+    'test result: ok',
+    'call-e',
+  )
+  assert.equal(run.target, 'cargo test --lib')
+  assert.match(run.text, /执行命令 cargo test --lib/)
+})
+
 test('finalizeStepText 在补齐 diff 后同步刷新摘要文案', () => {
   const step = buildToolStep('edit_file', 'src/App.vue', undefined, true)
   assert.equal(step.added, undefined)

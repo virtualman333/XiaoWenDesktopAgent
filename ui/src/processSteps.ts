@@ -54,6 +54,24 @@ export interface ToolStepMeta {
   detail?: string
 }
 
+/** 文件与命令操作的目标展示：summary 缺失时从 args.path / args.command 兜底。 */
+export function resolveStepTarget(
+  name: string,
+  summary?: string,
+  args?: Record<string, unknown>,
+): string | undefined {
+  const pathArg = typeof args?.path === 'string' ? (args.path as string) : undefined
+  const commandArg = typeof args?.command === 'string' ? (args.command as string) : undefined
+  const spec = TOOL_ACTIONS[name]
+  if (spec?.action === 'run') {
+    const raw = (summary || commandArg || '').replace(/\s+/g, ' ').trim()
+    return raw ? raw.slice(0, 120) : undefined
+  }
+  const raw = summary || pathArg
+  if (!raw) return undefined
+  return shortPath(raw).slice(0, 100)
+}
+
 export function toolStepMeta(
   name: string,
   summary?: string,
@@ -62,26 +80,13 @@ export function toolStepMeta(
   output?: string,
 ): ToolStepMeta {
   const spec = TOOL_ACTIONS[name] ?? { action: 'run' as StepAction, label: `执行 ${name}` }
-  const meta: ToolStepMeta = { action: spec.action, label: spec.label }
+  const meta: ToolStepMeta = {
+    action: spec.action,
+    label: spec.label,
+    target: resolveStepTarget(name, summary, args),
+  }
   const str = (key: string) =>
     typeof args?.[key] === 'string' ? (args[key] as string) : undefined
-
-  switch (spec.action) {
-    case 'read':
-    case 'write':
-    case 'edit':
-    case 'list':
-      if (summary) meta.target = shortPath(summary)
-      break
-    case 'search':
-      if (summary) meta.target = shortPath(summary).slice(0, 100)
-      break
-    case 'run':
-      if (summary) meta.target = summary.replace(/\s+/g, ' ').slice(0, 120)
-      break
-    default:
-      if (summary) meta.target = shortPath(summary).slice(0, 80)
-  }
 
   if (spec.action === 'write') {
     const content = str('content')
