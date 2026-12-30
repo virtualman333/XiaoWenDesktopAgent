@@ -444,6 +444,19 @@ function renameWorkspace(id: string, name: string) {
   persistSoon()
 }
 
+async function updateWorkspaceDir(id: string, dir: string) {
+  const ws = workspaces.value.find((w) => w.id === id)
+  if (!ws) return
+  const prepared = await api.prepareWorkspaceDir(dir.trim() || null).catch((e) => {
+    status.value = String(e)
+    return ''
+  })
+  if (!prepared) return
+  ws.dirs = [prepared]
+  persistSoon()
+  status.value = `已更改「${ws.name}」的工作目录：${prepared}`
+}
+
 function deleteWorkspace(id: string) {
   if (workspaces.value.length <= 1) {
     status.value = '至少保留一个工作空间'
@@ -860,6 +873,7 @@ function removeAttachment(idx: number) {
       @rename-workspace="renameWorkspace"
       @delete-workspace="deleteWorkspace"
       @set-workspace-dir="setPrimaryWorkspaceDir"
+      @update-workspace-dir="updateWorkspaceDir"
       @rename-session="renameSession"
       @new-session="newSession"
       @select="selectSession"

@@ -52,7 +52,7 @@ function startCreate() {
 }
 
 function startRename(ws: Workspace) {
-  editing.value = { id: ws.id, value: ws.name, dir: '' }
+  editing.value = { id: ws.id, value: ws.name, dir: ws.dirs[0] || '' }
 }
 
 async function chooseDir() {
@@ -64,8 +64,14 @@ async function chooseDir() {
 function commitEdit() {
   const e = editing.value
   if (!e) return
-  if (e.id) emit('renameWorkspace', e.id, e.value)
-  else emit('createWorkspace', { name: e.value, dir: e.dir })
+  const dir = e.dir.trim()
+  if (e.id) {
+    emit('renameWorkspace', e.id, e.value)
+    const current = props.workspaces.find((w) => w.id === e.id)?.dirs[0] || ''
+    if (dir && dir !== current) emit('updateWorkspaceDir', e.id, dir)
+  } else {
+    emit('createWorkspace', { name: e.value, dir })
+  }
   editing.value = null
   open.value = false
 }
@@ -159,14 +165,34 @@ function commitSessionRename() {
           <template v-if="editing?.id === ws.id">
             <input
               v-model="editing.value"
+              placeholder="空间名称"
               class="min-w-0 flex-1 rounded border px-1.5 py-0.5 text-[12px] outline-none"
               style="background: var(--bg); border-color: var(--brand)"
               autofocus
               @keydown.enter.prevent="commitEdit"
               @keydown.esc.prevent="editing = null"
             />
-            <button class="p-0.5" style="color: var(--brand)" @click="commitEdit">
+            <input
+              v-model="editing.dir"
+              placeholder="工作目录（可选）"
+              class="min-w-0 flex-[1.4] rounded border px-1.5 py-0.5 text-[11px] outline-none"
+              style="background: var(--bg); border-color: var(--border)"
+              @keydown.enter.prevent="commitEdit"
+              @keydown.esc.prevent="editing = null"
+            />
+            <button
+              class="shrink-0 p-0.5 hover:text-[var(--brand)]"
+              style="color: var(--brand)"
+              title="选择工作目录"
+              @click="chooseDir"
+            >
+              <Folder :size="12" />
+            </button>
+            <button class="shrink-0 p-0.5" style="color: var(--brand)" title="保存" @click="commitEdit">
               <Check :size="12" />
+            </button>
+            <button class="shrink-0 p-0.5" style="color: var(--muted)" title="取消" @click="editing = null">
+              <X :size="12" />
             </button>
           </template>
           <template v-else>
@@ -263,16 +289,17 @@ function commitSessionRename() {
     </div>
 
     <div
-      v-if="activeWorkspace?.dirs.length && !editingDir"
+      v-if="!editingDir"
       class="mx-3 mb-2 flex cursor-pointer items-center gap-1.5 rounded-md px-1 py-1 text-[11px] hover:bg-[var(--hover)]"
       style="color: var(--muted)"
-      title="点击修改工作目录"
+      title="点击设置工作目录"
       @click="startDirEdit"
     >
       <Folder :size="11" class="shrink-0" />
-      <span class="min-w-0 flex-1 truncate" :title="activeWorkspace?.dirs.join('；')">
+      <span v-if="activeWorkspace?.dirs.length" class="min-w-0 flex-1 truncate" :title="activeWorkspace?.dirs.join('；')">
         这个空间的工作目录：{{ activeWorkspace?.dirs[0] }}<template v-if="(activeWorkspace?.dirs.length ?? 0) > 1"> 等 {{ activeWorkspace?.dirs.length }} 个</template>
       </span>
+      <span v-else class="min-w-0 flex-1 truncate">这个空间的工作目录：未设置（点击选择）</span>
       <Pencil :size="10" class="shrink-0 opacity-60" />
     </div>
     <div
