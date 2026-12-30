@@ -43,6 +43,7 @@ const emit = defineEmits<{
   toggleFullAccess: []
   addWorkspaceDir: []
   removeWorkspaceDir: [dir: string]
+  scheduleUpdated: [data: ScheduleData]
 }>()
 
 type Category = 'general' | 'permission' | 'memory' | 'schedule' | 'integrations' | 'model' | 'update' | 'about'
@@ -163,7 +164,7 @@ async function createSchedule() {
   schError.value = ''
   schSaving.value = true
   try {
-    await api.scheduleCreate({
+    const data = await api.scheduleCreate({
       title: schTitle.value,
       prompt: schPrompt.value,
       kind: schKind.value,
@@ -172,6 +173,7 @@ async function createSchedule() {
       weekdays: schKind.value === 'weekly' ? schWeekdays.value : [],
       intervalMin: schKind.value === 'interval' ? Number(schInterval.value) : null,
     })
+    emit('scheduleUpdated', data)
     schTitle.value = ''
     schPrompt.value = ''
   } catch (e) {
@@ -182,11 +184,11 @@ async function createSchedule() {
 }
 
 async function toggleSchedule(id: string, enabled?: boolean) {
-  try { await api.scheduleToggle(id, enabled) } catch (e) { schError.value = String(e) }
+  try { emit('scheduleUpdated', await api.scheduleToggle(id, enabled)) } catch (e) { schError.value = String(e) }
 }
 
 async function deleteSchedule(id: string) {
-  try { await api.scheduleDelete(id) } catch (e) { schError.value = String(e) }
+  try { emit('scheduleUpdated', await api.scheduleDelete(id)) } catch (e) { schError.value = String(e) }
 }
 
 async function setSwitch(key: 'autoStart' | 'preventSleep' | 'fullAccess', value: boolean) {
@@ -269,6 +271,16 @@ async function reloadMcp() {
 watch(active, async (v) => {
   if (v === 'memory') memoryData.value = await api.memoryList().catch(() => null)
   if (v === 'integrations') await loadIntegrations()
+  if (v === 'schedule') await refreshSchedule()
+})
+
+async function refreshSchedule() {
+  const latest = await api.scheduleList().catch(() => props.scheduleData)
+  emit('scheduleUpdated', latest)
+}
+
+watch(() => props.open, async (open) => {
+  if (open && active.value === 'schedule') await refreshSchedule()
 })
 
 async function setMemorySwitch(key: 'memoryEnabled' | 'memoryAutoExtract', value: boolean) {
@@ -734,7 +746,7 @@ async function save() {
                     </div>
                     <button
                       class="rounded px-2 py-0.5 text-[11px] hover:bg-[var(--hover)]"
-                      style="color: s.enabled ? 'var(--brand)' : 'var(--muted)'"
+                      :style="{ color: s.enabled ? 'var(--brand)' : 'var(--muted)' }"
                       @click="toggleSchedule(s.id)"
                     >{{ s.enabled ? '停用' : '启用' }}</button>
                     <button

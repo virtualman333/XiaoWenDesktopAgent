@@ -938,6 +938,7 @@ function removeAttachment(idx: number) {
       @toggle-full-access="toggleFullAccess"
       @add-workspace-dir="addWorkspaceDir"
       @remove-workspace-dir="removeWorkspaceDir"
+      @schedule-updated="(d) => { scheduleData = d }"
     />
     <UpdateBanner
       v-if="updateInfo"
