@@ -9,7 +9,7 @@ Windows only 的桌面 AI 智能体。Tauri v2 + Rust 后端 + Vue 3 / TypeScrip
 | 三种模式 | 任务、目标、问答；计划与分步编排内建于任务与目标能力 |
 | Agent 状态机 | 会话级 `agent-state` 快照（phase / revision / 轮次 / 停滞指纹 / TODO / 目标），纯函数状态转移，后端单点权威，前端按 revision 投影 |
 | Agent 工具循环 | 13 个内置工具，流式 tool_calls 解析、多轮回填、瞬态错误重试、上下文按预算折叠 |
-| 目标模式 | 按 DSH 0.4.0 目标语义持久跟踪 objective，逐轮 `goal_round` 续行，默认 256 轮上限 |
+| 目标模式 | 按 DSH 0.4.0 目标语义持久跟踪 objective，逐轮 `goal_round` 续行直至目标达成；不设自动轮次上限 |
 | 工作空间 | 多空间隔离会话，每空间可绑定多个工作目录；新建时选择目录，留空按时间戳在用户目录创建 |
 | 队列与插话 | 多条任务串行执行，支持插话、删除与排序 |
 | 任务清单 | `todo_write` / `todo_read` 持久 TODO，清单默认折叠；清单全部标记 completed 才允许结束本轮任务，未完成时状态机持续要求执行下一步，不交付阶段性结论 |
@@ -29,7 +29,7 @@ Windows only 的桌面 AI 智能体。Tauri v2 + Rust 后端 + Vue 3 / TypeScrip
 | 目标 | 面向需要大量轮次与 Tokens 的大任务。设定一个目标后 harness 持续自主执行，直到目标真正达成才结束。目标状态保存在 `goal.json`，每轮注入 `goal_round` 续行提示；只有收集到达成证据后由模型调用 `goal_update(complete)` 结束，同一阻塞连续 3 轮才可报告 blocked |
 | 问答 | 直接、简洁回答，不调用工具，快速响应 |
 
-目标模式参考了 DeepSeek Harness 0.4.0-rc.1 的 `dsh-goal`、`goal-round-driver` 与 `tool-goal` 设计：以当前工作区、工具结果与持久状态为准，宣称完成前核对证据；连续 6 轮无工具空转自动止损，轮次上限耗尽时如实报告剩余工作并保留目标为 `active`。
+目标模式参考了 DeepSeek Harness 0.4.0-rc.1 的 `dsh-goal`、`goal-round-driver` 与 `tool-goal` 设计：以当前工作区、工具结果与持久状态为准，宣称完成前核对证据；任务与目标模式均不设自动轮次上限或停滞止损，仅由任务完成、用户手动停止或不可恢复的请求错误结束。
 
 ## 内置工具
 
@@ -114,4 +114,4 @@ pnpm --dir ui test
 
 - `fullAccess` 默认开启，免逐条工具确认；关闭后高危工具与全部工具按 `confirmMode` 弹出确认卡片。
 - `exec_command` 内置高危命令拦截名单；`edit_file` 与 `write_file` 使用同目录临时文件加原子改名，避免写入中断损坏原文件。
-- Agent 空响应、瞬时网络错误、上下文超预算、轮次上限与连续无进展均有兜底；工具回执不自动把 TODO 标记为完成，完成度以模型显式维护与最终答复处的判定为准。
+- Agent 空响应、瞬时网络错误与上下文超预算均有兜底；无自动轮次上限或停滞熔断，需要中止时点击停止按钮；工具回执不自动把 TODO 标记为完成，完成度以模型显式维护与最终答复处的判定为准。

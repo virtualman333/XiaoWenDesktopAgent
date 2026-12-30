@@ -678,21 +678,14 @@ pub async fn send_chat(
         cancel_current(&state);
     };
     let goal_mode = mode == "goal";
-    let (base, api_key, model, user_system, agent_on, full_access, max_turns, memory_on, memory_auto, memory_max) = {
+    let (base, api_key, model, user_system, agent_on, full_access, goal_rounds, memory_on, memory_auto, memory_max) = {
         let cfg = state.cfg.lock().unwrap_or_else(|e| e.into_inner());
-        let configured_goal_rounds = cfg
+        // 仅作为目标状态里的进度参考值，不再限制实际执行轮数
+        let goal_rounds = cfg
             .get("goalMaxRounds")
             .and_then(|v| v.as_i64())
             .unwrap_or(crate::core::goal::DEFAULT_MAX_GOAL_ROUNDS as i64)
             .clamp(1, 500) as usize;
-        let max_turns = if goal_mode {
-            configured_goal_rounds
-        } else {
-            cfg.get("orchMaxTasks")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(100)
-                .clamp(1, 200) as usize
-        };
         (
             str_of(&cfg, "apiBaseUrl").to_string(),
             str_of(&cfg, "apiKey").to_string(),
@@ -702,7 +695,7 @@ pub async fn send_chat(
                 && bool_of(&cfg, "agentEnabled", true)
                 && bool_of(&cfg, "agentUseTools", true),
             bool_of(&cfg, "fullAccess", true),
-            max_turns,
+            goal_rounds,
             memory_enabled(&cfg),
             bool_of(&cfg, "memoryAutoExtract", true),
             memory_max_items(&cfg),
@@ -744,7 +737,7 @@ pub async fn send_chat(
             goal.updated_at = crate::core::memory::now_secs();
             let _ = crate::core::goal::save(&goal);
         } else if !goal.is_active() {
-            goal = crate::core::goal::GoalState::start(&last_user_text, max_turns);
+            goal = crate::core::goal::GoalState::start(&last_user_text, goal_rounds);
             let _ = crate::core::goal::save(&goal);
         }
         system_text.push_str(&format!(
@@ -845,7 +838,6 @@ pub async fn send_chat(
                 payload,
                 workspace_dirs,
                 full_access,
-                max_turns,
                 approvals,
                 wake_waiters,
                 &mut callbacks,
@@ -911,7 +903,6 @@ async fn run_agent_loop<F, G>(
     mut messages: Vec<Value>,
     workspace_dirs: Vec<String>,
     full_access: bool,
-    max_turns: usize,
     approvals: Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>,
     wake_waiters: Arc<Mutex<HashMap<String, oneshot::Sender<String>>>>,
     callbacks: &mut ChatCallbacks<F, G>,
@@ -935,7 +926,9 @@ where
     );
     let _ = agent_state::save(&agent);
     let _ = app.emit("agent-state", &agent);
-    for turn in 0..max_turns {
+    let mut turn = 0usize;
+    loop {
+        turn += 1;
         if cancel.load(Ordering::Relaxed) {
             (agent, _) = agent_state::transition(agent, StateEvent::Stop);
             let _ = agent_state::save(&agent);
@@ -964,9 +957,7 @@ where
                         !(m["role"] == "user"
                             && m["content"].as_str().is_some_and(|s| s.starts_with("<goal_round>")))
                     });
-                    let Some(round) = g.admit_round() else {
-                        break;
-                    };
+                    let round = g.admit_round();
                     let _ = crate::core::goal::save(&g);
                     messages.push(json!({ "role": "user", "content": goal_round_text(&g, round) }));
                 }
@@ -1116,12 +1107,6 @@ where
                             "content": agent_state::stagnation_prompt()
                         }));
                         continued = true;
-                    }
-                    // 异常止损：不交付模型的阶段性结论，明确标记任务未收尾
-                    StateEffect::CircuitBreak { reason } => {
-                        let _ = agent_state::save(&agent);
-                        let _ = app.emit("agent-state", &agent);
-                        return (false, reason);
                     }
                     StateEffect::Finish | StateEffect::WaitWake | StateEffect::Stop => {}
                 }
@@ -1278,50 +1263,20 @@ where
             },
         );
         agent = next_agent;
-        for effect in effects {
-            match effect {
-                StateEffect::StagnationWarning => {
-                    let _ = app.emit(
-                        "agent-status",
-                        AgentStatusPayload {
-                            session_id: sid.to_string(),
-                            task_id: tid.to_string(),
-                            text: "检测到重复空转，要求换路径或收尾".into(),
-                        },
-                    );
-                    messages.push(json!({ "role": "user", "content": agent_state::stagnation_prompt() }));
-                }
-                StateEffect::CircuitBreak { reason } => {
-                    let _ = agent_state::save(&agent);
-                    let _ = app.emit("agent-state", &agent);
-                    return (false, reason);
-                }
-                _ => {}
-            }
+        if effects.contains(&StateEffect::StagnationWarning) {
+            let _ = app.emit(
+                "agent-status",
+                AgentStatusPayload {
+                    session_id: sid.to_string(),
+                    task_id: tid.to_string(),
+                    text: "检测到重复空转，要求换路径或收尾".into(),
+                },
+            );
+            messages.push(json!({ "role": "user", "content": agent_state::stagnation_prompt() }));
         }
         let _ = agent_state::save(&agent);
         let _ = app.emit("agent-state", &agent);
     }
-    // 硬轮次上限：不生成阶段性结论，保留未完成清单并明确标记任务未收尾
-    (agent, _) = agent_state::transition(agent, StateEvent::Exhausted);
-    let _ = agent_state::save(&agent);
-    let _ = app.emit("agent-state", &agent);
-    let todo = crate::core::todo::load();
-    let reason = if goal_mode && crate::core::goal::load().is_active() {
-        let g = crate::core::goal::load();
-        format!(
-            "任务未收尾：已达 {} 轮上限，目标「{}」仍未达成，清单保留未完成状态；请继续追问或调整目标",
-            g.rounds, g.objective
-        )
-    } else if let Some((next, count)) = next_incomplete_step(&todo) {
-        start_first_pending_todo(app);
-        format!(
-            "任务未收尾：已达执行轮次上限，清单仍有 {count} 项未完成，下一步为「{}」；请继续追问以接着完成", next.text
-        )
-    } else {
-        "任务未收尾：已达执行轮次上限，请继续追问以推进".into()
-    };
-    (false, reason)
 }
 
 /// 本轮工具调用签名：按名称与参数前 160 字排序拼接。
@@ -1589,10 +1544,9 @@ pub(crate) fn todo_snapshot_text(todo: &crate::core::todo::TodoState) -> Option<
 /// 每轮准入的目标续行提示（对齐 DSH goal-round-driver 的 <goal_round> 块）。
 fn goal_round_text(goal: &crate::core::goal::GoalState, round: usize) -> String {
     format!(
-        "<goal_round>\nObjective: {}\nRound: {}/{}\n\n继续在同一会话中推进上述目标。以当前工作区、工具结果与持久状态为准，先核对再动手，做具体且可验证的进展。宣称完成前必须收集整个目标已达成的证据，并调用 goal_update(action=\"complete\")；若仍有工作，保持 active 进入下一轮；同一阻塞连续 3 轮未解才调用 goal_update(action=\"blocked\")。\n</goal_round>",
+        "<goal_round>\nObjective: {}\nRound: {}\n\n继续在同一会话中推进上述目标。以当前工作区、工具结果与持久状态为准，先核对再动手，做具体且可验证的进展。宣称完成前必须收集整个目标已达成的证据，并调用 goal_update(action=\"complete\")；若仍有工作，保持 active 进入下一轮；同一阻塞连续 3 轮未解才调用 goal_update(action=\"blocked\")。\n</goal_round>",
         serde_json::to_string(&goal.objective).unwrap_or_else(|_| format!("{:?}", goal.objective)),
-        round,
-        goal.max_rounds
+        round
     )
 }
 
@@ -1719,10 +1673,10 @@ mod tests {
     #[test]
     fn goal_round_and_wrapup_prompts_match_dsh_contract() {
         let mut g = crate::core::goal::GoalState::start("修好所有失败测试", 256);
-        assert_eq!(g.admit_round(), Some(1));
+        assert_eq!(g.admit_round(), 1);
         let round = goal_round_text(&g, 1);
         assert!(round.starts_with("<goal_round>\nObjective: "));
-        assert!(round.contains("Round: 1/256"));
+        assert!(round.contains("Round: 1\n"));
         assert!(round.contains("goal_update(action=\"complete\")"));
         assert!(round.contains("连续 3 轮"));
 

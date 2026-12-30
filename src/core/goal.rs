@@ -63,17 +63,14 @@ impl GoalState {
     }
 
     pub fn is_active(&self) -> bool {
-        self.phase == "active" && !self.objective.trim().is_empty() && self.rounds < self.max_rounds
+        self.phase == "active" && !self.objective.trim().is_empty()
     }
 
-    /// 准入下一轮（返回轮号）；超过上限或目标已结束时返回 None。
-    pub fn admit_round(&mut self) -> Option<usize> {
-        if !self.is_active() {
-            return None;
-        }
+    /// 准入下一轮（返回轮号）；不设轮数上限，由模型判定目标完成或用户停止。
+    pub fn admit_round(&mut self) -> usize {
         self.rounds += 1;
         self.updated_at = now_secs();
-        Some(self.rounds)
+        self.rounds
     }
 
     /// 记录一次同条件阻塞；达到阈值前拒绝报告 blocked。
@@ -154,11 +151,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn goal_admits_rounds_up_to_limit_and_stops() {
+    fn goal_admits_rounds_without_limit() {
         let mut g = GoalState::start("修好所有测试", 2);
-        assert_eq!(g.admit_round(), Some(1));
-        assert_eq!(g.admit_round(), Some(2));
-        assert_eq!(g.admit_round(), None);
+        for i in 1..=300 {
+            assert_eq!(g.admit_round(), i);
+        }
+        assert!(g.is_active());
+        g.complete();
         assert!(!g.is_active());
     }
 
