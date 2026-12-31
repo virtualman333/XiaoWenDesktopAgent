@@ -750,9 +750,19 @@ pub async fn execute_any(
     name: &str,
     args: &Value,
     dirs: &[String],
+    session_id: &str,
     skill_ctx: &crate::core::skill::SkillContext,
     mcp: &crate::core::mcp::McpManager,
 ) -> Result<String, String> {
+    if name == "todo_write" || name == "todo_read" {
+        let mut state = crate::core::todo::load_for(session_id);
+        if name == "todo_write" {
+            crate::core::todo::apply_write(&mut state, args)?;
+            crate::core::todo::save_for(session_id, &state)?;
+            return Ok(format!("已更新 {} 个 TODO 步骤", state.items.len()));
+        }
+        return Ok(serde_json::to_string_pretty(&state).unwrap_or_default());
+    }
     if name == "load_skill" {
         let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
         if id.is_empty() {

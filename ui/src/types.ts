@@ -140,6 +140,11 @@ export interface TodoState {
   updatedAt: number
 }
 
+export interface TodoUpdatedPayload {
+  sessionId: string
+  state: TodoState
+}
+
 export interface AgentStatusPayload {
   sessionId: string
   taskId: string

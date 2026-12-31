@@ -6,6 +6,7 @@ import type {
   McpServerInfo,
   MemoryData,
   TodoState,
+  TodoUpdatedPayload,
   AgentSessionState,
   AgentStatusPayload,
   AgentNotePayload,
@@ -51,9 +52,10 @@ export const api = {
     invoke<void>('set_scope_disabled', { kind, id, disabled }),
   enhancePrompt: (text: string) => invoke<string>('enhance_prompt', { text }),
   openExternal: (url: string) => invoke<void>('open_external', { url }),
-  todoList: () => invoke<TodoState>('todo_list'),
-  todoClear: () => invoke<TodoState>('todo_clear'),
-  todoToggle: (id: string) => invoke<TodoState>('todo_toggle', { id }),
+  todoList: (sessionId: string) => invoke<TodoState>('todo_list', { sessionId }),
+  todoClear: (sessionId: string) => invoke<TodoState>('todo_clear', { sessionId }),
+  todoToggle: (sessionId: string, id: string) =>
+    invoke<TodoState>('todo_toggle', { sessionId, id }),
   memoryList: () => invoke<MemoryData>('memory_list'),
   memoryAdd: (kind: string, content: string) =>
     invoke<MemoryData>('memory_add', { kind, content }),
@@ -138,8 +140,8 @@ export function onToolResult(fn: (p: ToolResultPayload) => void) {
   return listen<ToolResultPayload>('tool-result', (e) => fn(e.payload))
 }
 
-export function onTodoUpdated(fn: (p: TodoState) => void) {
-  return listen<TodoState>('todo-updated', (e) => fn(e.payload))
+export function onTodoUpdated(fn: (p: TodoUpdatedPayload) => void) {
+  return listen<TodoUpdatedPayload>('todo-updated', (e) => fn(e.payload))
 }
 
 export function onAgentStatus(fn: (p: AgentStatusPayload) => void) {

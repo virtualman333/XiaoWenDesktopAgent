@@ -132,7 +132,10 @@ const scheduleData = ref<ScheduleData>({ items: [] })
 watch(dark, (v) => document.documentElement.classList.toggle('dark', v), { immediate: true })
 watch(mode, (v) => localStorage.setItem('xiaowen-mode', v))
 watch(activeWorkspaceId, (v) => localStorage.setItem('xiaowen-workspace', v))
-watch(activeId, (v) => localStorage.setItem('xiaowen-session', v))
+watch(activeId, (v) => {
+  localStorage.setItem('xiaowen-session', v)
+  void api.todoList(v).then((state) => { todoState.value = state }).catch(() => {})
+})
 
 const workspaceSessions = computed(() =>
   allSessions.value
@@ -255,7 +258,7 @@ onMounted(async () => {
     applyBootstrap(await api.bootstrap())
     await syncPetWindow()
     if (status.value === '就绪') await refreshModels(true)
-    todoState.value = await api.todoList().catch(() => null)
+    todoState.value = await api.todoList(activeSession.value.id).catch(() => null)
     scheduleData.value = await api.scheduleList().catch(() => ({ items: [] }))
     window.setTimeout(() => void runUpdateCheck(), 2000)
   } catch (e) {
@@ -366,13 +369,13 @@ onMounted(async () => {
       status.value = p.ok ? `工具完成：${p.name}` : `工具失败：${p.name}`
     }),
     onTodoUpdated((p) => {
-      todoState.value = p
+      if (p.sessionId === activeSession.value.id) todoState.value = p.state
     }),
     onAgentState((p) => {
       if ((agentRevisions.get(p.sessionId) ?? 0) > p.revision) return
       agentRevisions.set(p.sessionId, p.revision)
       agentState.value = p
-      todoState.value = p.todos
+      if (p.sessionId === activeSession.value.id) todoState.value = p.todos
     }),
     onAgentNote((p) => {
       const flat = p.text.replace(/\s+/g, ' ').trim()
@@ -601,7 +604,7 @@ async function onOpenLink(url: string) {
 
 async function onTodoToggle(id: string) {
   try {
-    todoState.value = await api.todoToggle(id)
+    todoState.value = await api.todoToggle(activeSession.value.id, id)
   } catch (e) {
     status.value = String(e)
   }
@@ -609,7 +612,7 @@ async function onTodoToggle(id: string) {
 
 async function onTodoClear() {
   try {
-    todoState.value = await api.todoClear()
+    todoState.value = await api.todoClear(activeSession.value.id)
   } catch (e) {
     status.value = String(e)
   }

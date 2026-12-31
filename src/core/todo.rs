@@ -1,4 +1,5 @@
-//! Agent TODO / PLAN 状态：本地 todos.json 原子持久化。
+//! Agent TODO / PLAN 状态：按会话独立的本地 todos/<session>.json 原子持久化。
+//! 旧 todos.json 保留兼容读取，首次写入按会话隔离。
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -25,6 +26,12 @@ pub struct TodoState {
     pub updated_at: u64,
 }
 
+impl TodoState {
+    pub fn all_completed(&self) -> bool {
+        !self.items.is_empty() && self.items.iter().all(|i| i.status == "completed")
+    }
+}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -32,8 +39,24 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+fn safe_session(session_id: &str) -> String {
+    let s: String = session_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .take(80)
+        .collect();
+    if s.is_empty() { "default".into() } else { s }
+}
+
+/// 兼容旧版全局 todos.json。
 pub fn todo_path() -> PathBuf {
     crate::core::config::app_data_dir().join("todos.json")
+}
+
+pub fn todo_path_for(session_id: &str) -> PathBuf {
+    crate::core::config::app_data_dir()
+        .join("todos")
+        .join(format!("{}.json", safe_session(session_id)))
 }
 
 pub fn load() -> TodoState {
@@ -43,14 +66,44 @@ pub fn load() -> TodoState {
         .unwrap_or_default()
 }
 
+/// 读取指定会话的清单；新会话独立，不共享其他会话状态。
+pub fn load_for(session_id: &str) -> TodoState {
+    fs::read_to_string(todo_path_for(session_id))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
 pub fn save(state: &TodoState) -> Result<(), String> {
-    let dir = crate::core::config::app_data_dir();
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let tmp = dir.join("todos.json.tmp");
+    let path = todo_path();
+    let dir = path.parent().ok_or("状态目录无效")?;
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, serde_json::to_string_pretty(state).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
-    fs::rename(&tmp, todo_path()).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, path).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+pub fn save_for(session_id: &str, state: &TodoState) -> Result<(), String> {
+    let path = todo_path_for(session_id);
+    let dir = path.parent().ok_or("状态目录无效")?;
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_string_pretty(state).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 任务完成后关闭清单：删除该会话的清单文件，使 UI 自动隐藏面板。
+pub fn clear_for(session_id: &str) -> Result<(), String> {
+    let path = todo_path_for(session_id);
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// 解析 todo_write 工具参数，返回更新后的状态。
@@ -116,5 +169,19 @@ mod tests {
         assert_eq!(s.items[1].status, "in_progress");
         assert_eq!(s.items[2].status, "pending");
         assert_eq!(s.plan, "1. 检查 2. 修复");
+        assert!(!s.all_completed());
+    }
+
+    #[test]
+    fn sessions_have_independent_todos_and_all_completed_detection() {
+        let a = "session-a";
+        let b = "session-b";
+        let mut s = TodoState::default();
+        apply_write(&mut s, &json!({"todos":[{"text":"完成","status":"completed"}]})).unwrap();
+        save_for(a, &s).unwrap();
+        assert!(load_for(a).all_completed());
+        assert!(load_for(b).items.is_empty());
+        clear_for(a).unwrap();
+        assert!(load_for(a).items.is_empty());
     }
 }

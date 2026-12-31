@@ -192,20 +192,22 @@ pub fn bootstrap(app: AppHandle, state: State<'_, AppState>) -> Result<Bootstrap
 }
 
 #[tauri::command]
-pub fn todo_list() -> crate::core::todo::TodoState {
-    crate::core::todo::load()
+pub fn todo_list(session_id: String) -> crate::core::todo::TodoState {
+    crate::core::todo::load_for(&session_id)
 }
 
 #[tauri::command]
-pub fn todo_clear() -> Result<crate::core::todo::TodoState, String> {
-    let state = crate::core::todo::TodoState::default();
-    crate::core::todo::save(&state)?;
-    Ok(state)
+pub fn todo_clear(session_id: String) -> Result<crate::core::todo::TodoState, String> {
+    crate::core::todo::clear_for(&session_id)?;
+    Ok(crate::core::todo::TodoState::default())
 }
 
 #[tauri::command]
-pub fn todo_toggle(id: String) -> Result<crate::core::todo::TodoState, String> {
-    let mut state = crate::core::todo::load();
+pub fn todo_toggle(
+    session_id: String,
+    id: String,
+) -> Result<crate::core::todo::TodoState, String> {
+    let mut state = crate::core::todo::load_for(&session_id);
     if let Some(item) = state.items.iter_mut().find(|i| i.id == id) {
         item.status = if item.status == "completed" {
             "pending"
@@ -214,7 +216,7 @@ pub fn todo_toggle(id: String) -> Result<crate::core::todo::TodoState, String> {
         }
         .into();
         state.updated_at = crate::core::memory::now_secs();
-        crate::core::todo::save(&state)?;
+        crate::core::todo::save_for(&session_id, &state)?;
     }
     Ok(state)
 }
@@ -1188,7 +1190,7 @@ where
             calls.len()
         ));
         if calls.is_empty() {
-            let todo = crate::core::todo::load();
+            let todo = crate::core::todo::load_for(sid);
             let goal = crate::core::goal::load();
             let (next_agent, effects) = agent_state::transition(
                 agent.clone(),
@@ -1224,11 +1226,11 @@ where
                             }
                         } else {
                             if advance_todo {
-                                advance_todos(app);
+                                advance_todos(app, sid);
                             } else {
-                                start_first_pending_todo(app);
+                                start_first_pending_todo(app, sid);
                             }
-                            let refreshed = crate::core::todo::load();
+                            let refreshed = crate::core::todo::load_for(sid);
                             let _ = app.emit(
                                 "agent-status",
                                 AgentStatusPayload {
@@ -1284,7 +1286,7 @@ where
             }
             // 只有最终答复轮才进入助手正文；工具轮与续跑轮正文只进过程面板
             (callbacks.on_delta)(&text);
-            complete_todos(app);
+            close_completed_todos(app, sid);
             let _ = agent_state::save(&agent);
             let _ = app.emit("agent-state", &agent);
             return (true, text);
@@ -1361,7 +1363,7 @@ where
             let is_todo_tool = matches!(call.name.as_str(), "todo_write" | "todo_read");
             // 模型忘记标 in_progress 时，工具执行前自动把第一个 pending 步骤置为进行中
             if !is_todo_tool {
-                start_first_pending_todo(app);
+                start_first_pending_todo(app, sid);
             }
             let (ok, output) = if !approved {
                 (false, "用户拒绝执行该工具".into())
@@ -1371,7 +1373,7 @@ where
                 let _ = app.emit("agent-state", &agent);
                 await_wake(app, sid, tid, &call.arguments, &wake_waiters, &cancel).await
             } else {
-                match tools::execute_any(&call.name, &call.arguments, &workspace_dirs, &skill_ctx, &mcp).await {
+                match tools::execute_any(&call.name, &call.arguments, &workspace_dirs, sid, &skill_ctx, &mcp).await {
                     Ok(o) => (true, o),
                     Err(e) => (false, e),
                 }
@@ -1392,7 +1394,14 @@ where
                 },
             );
             if call.name == "todo_write" {
-                let _ = app.emit("todo-updated", crate::core::todo::load());
+                if ok {
+                    close_completed_todos(app, sid);
+                } else {
+                    let _ = app.emit(
+                        "todo-updated",
+                        json!({ "sessionId": sid, "state": crate::core::todo::load_for(sid) }),
+                    );
+                }
             }
             let _ = app.emit(
                 "agent-status",
@@ -1414,16 +1423,16 @@ where
         }
         // 工具回执只提供清单快照，绝不代替模型把步骤标为 completed：
         // 完成度由模型显式维护，宿主只在最终答复处做「未完成自动推进下一步」判定
-        attach_todo_snapshot(&mut messages, &crate::core::todo::load());
+        attach_todo_snapshot(&mut messages, &crate::core::todo::load_for(sid));
         let fp = agent_state::Fingerprint {
             tool_sig,
             text: text.clone(),
-            todo_sig: todo_snapshot_text(&crate::core::todo::load()).unwrap_or_default(),
+            todo_sig: todo_snapshot_text(&crate::core::todo::load_for(sid)).unwrap_or_default(),
         };
         let (next_agent, effects) = agent_state::transition(
             agent.clone(),
             StateEvent::ToolRound {
-                todos: crate::core::todo::load(),
+                todos: crate::core::todo::load_for(sid),
                 goal: crate::core::goal::load(),
                 fp,
             },
@@ -1618,10 +1627,10 @@ fn next_incomplete_step(
 }
 
 /// 清单里没有进行中步骤时，把第一个 pending 置为 in_progress。
-fn start_first_pending_todo(app: &AppHandle) {
-    let mut t = crate::core::todo::load();
+fn start_first_pending_todo(app: &AppHandle, sid: &str) {
+    let mut t = crate::core::todo::load_for(sid);
     if start_first_pending_state(&mut t) {
-        save_and_emit_todos(app, &mut t);
+        save_and_emit_todos(app, sid, &mut t);
     }
 }
 
@@ -1637,10 +1646,10 @@ fn start_first_pending_state(state: &mut crate::core::todo::TodoState) -> bool {
 }
 
 /// 宿主代为推进：完成当前 in_progress，并把下一个 pending 置为 in_progress。
-fn advance_todos(app: &AppHandle) {
-    let mut t = crate::core::todo::load();
+fn advance_todos(app: &AppHandle, sid: &str) {
+    let mut t = crate::core::todo::load_for(sid);
     if advance_todo_state(&mut t) {
-        save_and_emit_todos(app, &mut t);
+        save_and_emit_todos(app, sid, &mut t);
     }
 }
 
@@ -1657,25 +1666,22 @@ fn advance_todo_state(state: &mut crate::core::todo::TodoState) -> bool {
     changed
 }
 
-/// 清单全部完成时的收尾兜底：把残留的 in_progress 标为 completed。
-fn complete_todos(app: &AppHandle) {
-    let mut t = crate::core::todo::load();
-    let mut changed = false;
-    for item in &mut t.items {
-        if item.status == "in_progress" {
-            item.status = "completed".into();
-            changed = true;
-        }
-    }
-    if changed {
-        save_and_emit_todos(app, &mut t);
+/// 任务完成后关闭当前会话的清单面板：删除清单文件并推动画空状态。
+fn close_completed_todos(app: &AppHandle, sid: &str) {
+    let t = crate::core::todo::load_for(sid);
+    if t.all_completed() {
+        let _ = crate::core::todo::clear_for(sid);
+        let _ = app.emit(
+            "todo-updated",
+            json!({ "sessionId": sid, "state": crate::core::todo::TodoState::default() }),
+        );
     }
 }
 
-fn save_and_emit_todos(app: &AppHandle, state: &mut crate::core::todo::TodoState) {
+fn save_and_emit_todos(app: &AppHandle, sid: &str, state: &mut crate::core::todo::TodoState) {
     state.updated_at = crate::core::memory::now_secs();
-    let _ = crate::core::todo::save(state);
-    let _ = app.emit("todo-updated", state.clone());
+    let _ = crate::core::todo::save_for(sid, state);
+    let _ = app.emit("todo-updated", json!({ "sessionId": sid, "state": state.clone() }));
 }
 
 /// 把清单快照附到本轮最后一条工具结果末尾；清单为空时不附加。
