@@ -92,7 +92,8 @@ const activeWorkspaceId = ref(
 const allSessions = ref<ChatSession[]>([])
 const activeId = ref(localStorage.getItem('xiaowen-session') || '')
 const queue = ref<QueuedTask[]>([])
-const activeTask = ref<QueuedTask | null>(null)
+/** 按会话独立执行槽：不同会话可并行，同会话内串行。 */
+const activeTasks = ref<Record<string, QueuedTask>>({})
 const model = ref('deepseek-chat')
 const models = ref<string[]>([])
 const pending = ref<PasteAttachment[]>([])
@@ -134,7 +135,17 @@ watch(mode, (v) => localStorage.setItem('xiaowen-mode', v))
 watch(activeWorkspaceId, (v) => localStorage.setItem('xiaowen-workspace', v))
 watch(activeId, (v) => {
   localStorage.setItem('xiaowen-session', v)
-  void api.todoList(v).then((state) => { todoState.value = state }).catch(() => {})
+  agentState.value = null
+  void api.agentStateGet(v).then((s) => {
+    if ((agentRevisions.get(s.sessionId) ?? 0) > s.revision) return
+    agentRevisions.set(s.sessionId, s.revision)
+    if (v === activeId.value) {
+      agentState.value = s
+      todoState.value = s.todos
+    }
+  }).catch(() => {
+    void api.todoList(v).then((state) => { todoState.value = state }).catch(() => {})
+  })
 })
 
 const workspaceSessions = computed(() =>
@@ -159,7 +170,8 @@ const sortedModels = computed(() => sortModels(models.value, modelOrder.value))
 const activeWorkspaceDirs = computed(
   () => workspaces.value.find((w) => w.id === activeWorkspaceId.value)?.dirs ?? [],
 )
-const streaming = computed(() => activeTask.value?.sessionId === activeSession.value.id)
+const streaming = computed(() => Boolean(activeTasks.value[activeSession.value.id]))
+const runningSessions = computed(() => Object.keys(activeTasks.value))
 
 let unsubscribers: Array<() => void> = []
 let saveTimer: number | undefined
@@ -246,19 +258,26 @@ function applyBootstrap(b: Bootstrap) {
   health.value = b.health
   fullAccess.value = b.config.fullAccess === true
   restoreWorkspaceState(b.config)
-  if (activeTask.value === null) {
+  if (Object.keys(activeTasks.value).length === 0) {
     status.value = b.hotkeyError ? `热键降级：${b.hotkeyError}` : '就绪'
   }
 }
 
 onMounted(async () => {
   ensureActiveSession()
-  void api.resetStreaming().catch(() => {})
   try {
     applyBootstrap(await api.bootstrap())
+    await Promise.all(allSessions.value.map((s) => api.resetStreaming(s.id).catch(() => {})))
     await syncPetWindow()
     if (status.value === '就绪') await refreshModels(true)
-    todoState.value = await api.todoList(activeSession.value.id).catch(() => null)
+    const bootState = await api.agentStateGet(activeSession.value.id).catch(() => null)
+    if (bootState) {
+      agentRevisions.set(bootState.sessionId, bootState.revision)
+      agentState.value = bootState
+      todoState.value = bootState.todos
+    } else {
+      todoState.value = await api.todoList(activeSession.value.id).catch(() => null)
+    }
     scheduleData.value = await api.scheduleList().catch(() => ({ items: [] }))
     window.setTimeout(() => void runUpdateCheck(), 2000)
   } catch (e) {
@@ -267,7 +286,7 @@ onMounted(async () => {
 
   unsubscribers = await Promise.all([
     onChatDelta((p) => {
-      const task = activeTask.value?.id === p.taskId ? activeTask.value : queue.value.find((t) => t.id === p.taskId)
+      const task = activeTasks.value[p.sessionId]
       const s = allSessions.value.find((x) => x.id === p.sessionId)
       const msg = s?.messages.find((m) => m.id === task?.assistantMessageId)
       if (msg) msg.text += p.delta
@@ -279,7 +298,7 @@ onMounted(async () => {
       if (p.delta) msg.reasoningText = ((msg.reasoningText || '') + p.delta).slice(-6000)
     }),
     onChatDone((p) => {
-      const finished = activeTask.value?.id === p.taskId ? activeTask.value : null
+      const finished = activeTasks.value[p.sessionId]
       const s = allSessions.value.find((x) => x.id === p.sessionId)
       const msg = s?.messages.find((m) => m.id === finished?.assistantMessageId)
       if (msg) {
@@ -302,14 +321,17 @@ onMounted(async () => {
             : `请求失败：${p.text.slice(0, 120)}`,
         ok: p.ok,
       })
-      activeTask.value = null
-      const wasInterrupted = queue.value.some((t) => t.interrupt)
-      if (!p.ok && p.text === '已停止' && wasInterrupted) {
-        status.value = '已中断，立即执行插话…'
-      } else if (p.ok) {
-        status.value = queue.value.length ? '已完成，继续执行队列…' : '已完成'
-      } else {
-        status.value = p.text
+      delete activeTasks.value[p.sessionId]
+      const wasInterrupted = queue.value.some((t) => t.sessionId === p.sessionId && t.interrupt)
+      const hasQueued = queue.value.some((t) => t.sessionId === p.sessionId)
+      if (p.sessionId === activeSession.value.id) {
+        if (!p.ok && p.text === '已停止' && wasInterrupted) {
+          status.value = '已中断，立即执行插话…'
+        } else if (p.ok) {
+          status.value = hasQueued ? '已完成，继续执行队列…' : '已完成'
+        } else {
+          status.value = p.text
+        }
       }
       persistSoon()
       if (finished && p.ok) void api.appendHistory({ role: 'assistant', content: p.text, ts: Date.now() }).catch(() => {})
@@ -336,7 +358,7 @@ onMounted(async () => {
       const step = buildToolStep(p.name, p.summary, p.arguments, undefined, undefined, p.callId)
       finalizeStepText(step)
       appendProcess(p.taskId, step)
-      status.value = `等待工具确认：${p.name}`
+      if (p.sessionId === activeSession.value.id) status.value = `等待工具确认：${p.name}`
     }),
     onToolResult((p) => {
       const req = toolRequests.value.find(
@@ -366,7 +388,9 @@ onMounted(async () => {
       }
       finalizeStepText(step, p.ok)
       appendProcess(p.taskId, step)
-      status.value = p.ok ? `工具完成：${p.name}` : `工具失败：${p.name}`
+      if (p.sessionId === activeSession.value.id) {
+        status.value = p.ok ? `工具完成：${p.name}` : `工具失败：${p.name}`
+      }
     }),
     onTodoUpdated((p) => {
       if (p.sessionId === activeSession.value.id) todoState.value = p.state
@@ -374,8 +398,10 @@ onMounted(async () => {
     onAgentState((p) => {
       if ((agentRevisions.get(p.sessionId) ?? 0) > p.revision) return
       agentRevisions.set(p.sessionId, p.revision)
-      agentState.value = p
-      if (p.sessionId === activeSession.value.id) todoState.value = p.todos
+      if (p.sessionId === activeSession.value.id) {
+        agentState.value = p
+        todoState.value = p.todos
+      }
     }),
     onAgentNote((p) => {
       const flat = p.text.replace(/\s+/g, ' ').trim()
@@ -386,7 +412,7 @@ onMounted(async () => {
       })
     }),
     onAgentStatus((p) => {
-      status.value = p.text
+      if (p.sessionId === activeSession.value.id) status.value = p.text
       if (/重试|自动推进|已达|清单|停止|中断|阶段|唤醒/.test(p.text)) {
         appendProcess(p.taskId, { kind: 'status', text: p.text })
       }
@@ -465,7 +491,10 @@ function deleteWorkspace(id: string) {
     status.value = '至少保留一个工作空间'
     return
   }
-  if (activeTask.value && allSessions.value.find((s) => s.id === activeTask.value?.sessionId)?.workspaceId === id) {
+  const busy = Object.keys(activeTasks.value).some(
+    (sid) => allSessions.value.find((s) => s.id === sid)?.workspaceId === id,
+  )
+  if (busy) {
     status.value = '该空间有任务正在生成，无法删除'
     return
   }
@@ -538,7 +567,7 @@ async function setPrimaryWorkspaceDir(dir: string) {
 }
 
 function removeSession(id: string) {
-  if (queue.value.some((t) => t.sessionId === id) || activeTask.value?.sessionId === id) {
+  if (queue.value.some((t) => t.sessionId === id) || activeTasks.value[id]) {
     status.value = '该会话有队列任务，无法删除'
     return
   }
@@ -734,40 +763,49 @@ function enqueue(text: string, attachments: PasteAttachment[], interrupt = false
   taskAssistant.set(task.id, assistantMessageId)
   queue.value = insertTask(queue.value, task, interrupt)
   if (interrupt) {
-    if (activeTask.value) void api.stopChat()
+    if (activeTasks.value[session.id]) void api.stopChat(session.id)
     status.value = '插话已插队，正在中断当前生成…'
   } else {
-    status.value = `已加入队列（${queue.value.length} 项）`
+    status.value = `已加入队列（${queue.value.filter((t) => t.sessionId === session.id).length} 项）`
   }
   persistSoon()
   pump()
 }
 
-/** 串行调度：同一时刻只跑一条；上下文取该任务占位前的完整会话历史，天然连续。 */
+/** 按会话并行调度：每个会话独立执行槽，同会话内串行以保持上下文连续。 */
 function pump() {
-  if (activeTask.value !== null || queue.value.length === 0) return
-  const task = queue.value.shift()!
-  activeTask.value = task
-  const s = allSessions.value.find((x) => x.id === task.sessionId)
-  if (!s) {
-    activeTask.value = null
-    pump()
-    return
+  if (queue.value.length === 0) return
+  const bySession = new Map<string, QueuedTask>()
+  for (const t of queue.value) {
+    if (!bySession.has(t.sessionId) && !activeTasks.value[t.sessionId]) {
+      bySession.set(t.sessionId, t)
+    }
   }
-  const history: UiChatMessage[] = buildHistory(s.messages, task.assistantMessageId)
-  status.value = task.interrupt ? '插话执行中…' : '思考中…'
-  void api
-    .sendChat(task.sessionId, task.id, task.mode, activeWorkspaceDirs.value, history, task.attachments)
-    .catch((e) => handleLocalFailure(task, String(e)))
+  for (const [sid, task] of bySession) {
+    const s = allSessions.value.find((x) => x.id === sid)
+    if (!s) {
+      queue.value = queue.value.filter((t) => t.id !== task.id)
+      continue
+    }
+    queue.value = queue.value.filter((t) => t.id !== task.id)
+    activeTasks.value[sid] = task
+    const ws = workspaces.value.find((w) => w.id === s.workspaceId)
+    const dirs = ws?.dirs ?? []
+    const history: UiChatMessage[] = buildHistory(s.messages, task.assistantMessageId)
+    if (sid === activeSession.value.id) status.value = task.interrupt ? '插话执行中…' : '思考中…'
+    void api
+      .sendChat(task.sessionId, task.id, task.mode, dirs, history, task.attachments)
+      .catch((e) => handleLocalFailure(task, String(e)))
+  }
 }
 
 function handleLocalFailure(task: QueuedTask, err: string) {
-  if (activeTask.value?.id !== task.id) return
-  activeTask.value = null
-  // 后端 streaming 标志残留时复位并自动重试一次，避免队列连锁失败
+  if (activeTasks.value[task.sessionId]?.id !== task.id) return
+  delete activeTasks.value[task.sessionId]
+  // 后端会话占位残留时复位并自动重试一次，避免队列连锁失败
   if (err.includes('正在生成中') && !retriedTasks.has(task.id)) {
     retriedTasks.add(task.id)
-    void api.resetStreaming().finally(() => pump())
+    void api.resetStreaming(task.sessionId).finally(() => pump())
     return
   }
   const s = allSessions.value.find((x) => x.id === task.sessionId)
@@ -776,7 +814,7 @@ function handleLocalFailure(task: QueuedTask, err: string) {
     msg.text = `请求失败：${err}`
     msg.error = true
   }
-  status.value = err
+  if (task.sessionId === activeSession.value.id) status.value = err
   pump()
 }
 
@@ -799,7 +837,7 @@ async function clearGoal() {
 
 async function stopChat() {
   try {
-    await api.stopChat()
+    await api.stopChat(activeSession.value.id)
     status.value = '正在停止…'
   } catch (e) {
     status.value = String(e)
@@ -831,7 +869,8 @@ function promoteInterrupt(id: string) {
   const next = promoteTask(queue.value, id)
   if (next === queue.value) return
   queue.value = next
-  if (activeTask.value) void api.stopChat()
+  const t = queue.value.find((x) => x.id === id)
+  if (t && activeTasks.value[t.sessionId]) void api.stopChat(t.sessionId)
   status.value = '已插话，正在中断当前生成…'
 }
 
@@ -869,6 +908,7 @@ function removeAttachment(idx: number) {
       :active-workspace-id="activeWorkspaceId"
       :sessions="workspaceSessions"
       :active-id="activeSession.id"
+      :running-sessions="runningSessions"
       :dark="dark"
       :health="health"
       @switch-workspace="switchWorkspace"
@@ -899,7 +939,7 @@ function removeAttachment(idx: number) {
       :status="status"
       :dark="dark"
       :queue="activeQueue"
-      :active-task="activeTask?.sessionId === activeSession.id ? activeTask : null"
+      :active-task="activeTasks[activeSession.id] ?? null"
       @send="send"
       @interrupt="sendInterrupt"
       @stop="stopChat"

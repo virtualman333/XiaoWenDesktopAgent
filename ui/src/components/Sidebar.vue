@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Download,
   Folder,
+  Loader2,
   MessageSquare,
   Moon,
   Pencil,
@@ -22,6 +23,7 @@ const props = defineProps<{
   activeWorkspaceId: string
   sessions: ChatSession[]
   activeId: string
+  runningSessions: string[]
   dark: boolean
   health: string
 }>()
@@ -378,6 +380,13 @@ function commitSessionRename() {
           <span class="min-w-0 flex-1 truncate cursor-pointer" :title="`${s.title}（双击重命名）`" @dblclick.stop="startSessionRename(s)">
             {{ s.title }}
           </span>
+          <Loader2
+            v-if="runningSessions.includes(s.id)"
+            :size="12"
+            class="shrink-0 animate-spin"
+            style="color: var(--brand)"
+            title="正在生成"
+          />
           <button
             class="hidden p-0.5 hover:text-[var(--brand)] group-hover:block"
             style="color: var(--muted)"
@@ -407,7 +416,7 @@ function commitSessionRename() {
     </div>
 
     <div class="flex items-center justify-between px-4 pb-3 pt-2">
-      <span class="text-[11px]" style="color: var(--muted)">v3.4.3 · Rust</span>
+      <span class="text-[11px]" style="color: var(--muted)">v3.4.4 · Rust</span>
       <div class="flex items-center gap-2">
         <button
           class="flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-[var(--hover)]"

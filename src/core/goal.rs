@@ -108,8 +108,24 @@ impl GoalState {
     }
 }
 
+fn safe_session(session_id: &str) -> String {
+    let s: String = session_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .take(80)
+        .collect();
+    if s.is_empty() { "default".into() } else { s }
+}
+
+/// 兼容旧版全局 goal.json。
 pub fn goal_path() -> PathBuf {
     crate::core::config::app_data_dir().join("goal.json")
+}
+
+pub fn goal_path_for(session_id: &str) -> PathBuf {
+    crate::core::config::app_data_dir()
+        .join("goals")
+        .join(format!("{}.json", safe_session(session_id)))
 }
 
 pub fn load() -> GoalState {
@@ -119,7 +135,14 @@ pub fn load() -> GoalState {
         .unwrap_or_default()
 }
 
-/// 应用启动时收回自动续行权限：active 目标转为 paused，等待用户显式继续。
+pub fn load_for(session_id: &str) -> GoalState {
+    fs::read_to_string(goal_path_for(session_id))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// 应用启动时收回全部会话的自动续行权限：active 目标转为 paused。
 pub fn disarm_on_startup() {
     let mut state = load();
     if state.phase == "active" {
@@ -127,15 +150,36 @@ pub fn disarm_on_startup() {
         state.updated_at = now_secs();
         let _ = save(&state);
     }
+    let dir = crate::core::config::app_data_dir().join("goals");
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(text) = fs::read_to_string(&path) else { continue };
+        let Ok(mut state) = serde_json::from_str::<GoalState>(&text) else { continue };
+        if state.phase == "active" {
+            state.phase = "paused".into();
+            state.updated_at = now_secs();
+            let _ = fs::write(&path, serde_json::to_string_pretty(&state).unwrap_or_default());
+        }
+    }
 }
 
 pub fn save(state: &GoalState) -> Result<(), String> {
-    let dir = crate::core::config::app_data_dir();
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let tmp = dir.join("goal.json.tmp");
+    let path = goal_path();
+    write_atomic(&path, state)
+}
+
+pub fn save_for(session_id: &str, state: &GoalState) -> Result<(), String> {
+    write_atomic(&goal_path_for(session_id), state)
+}
+
+fn write_atomic(path: &PathBuf, state: &GoalState) -> Result<(), String> {
+    let dir = path.parent().ok_or("目标目录无效")?;
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, serde_json::to_string_pretty(state).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
-    fs::rename(&tmp, goal_path()).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, path).map_err(|e| e.to_string())?;
     Ok(())
 }
 

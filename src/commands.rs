@@ -23,6 +23,8 @@ use crate::core::llm::{
 use crate::core::memory;
 use crate::core::tools::{self, Risk};
 
+pub type WakeWaiters = Arc<Mutex<HashMap<String, (String, oneshot::Sender<String>)>>>;
+
 #[derive(Debug, Default)]
 pub struct SessionDisabled {
     pub skills: HashSet<String>,
@@ -32,14 +34,14 @@ pub struct SessionDisabled {
 pub struct AppState {
     pub store: Mutex<ConfigStore>,
     pub cfg: Mutex<Value>,
-    /// 当前任务的独立取消标志；停止或复位后立即释放，旧任务不会误伤新任务
-    pub cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
-    pub streaming: Arc<AtomicBool>,
+    /// 按会话独立取消标志与运行占位；不同会话可并行，同会话内串行
+    pub cancel: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    pub active_sessions: Arc<Mutex<HashSet<String>>>,
     pub models: Mutex<Vec<String>>,
     pub hotkey_error: Arc<Mutex<Option<String>>>,
     pub pending_approvals: Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>,
     /// 挂起等待异步唤醒的任务：task_id -> 唤醒信号通道
-    pub wake_waiters: Arc<Mutex<HashMap<String, oneshot::Sender<String>>>>,
+    pub wake_waiters: WakeWaiters,
     /// 当前工作空间的 MCP 客户端管理
     pub mcp: Arc<crate::core::mcp::McpManager>,
     /// 会话级临时禁用名单（不落盘）
@@ -56,8 +58,8 @@ impl AppState {
         Ok(Self {
             store: Mutex::new(store),
             cfg: Mutex::new(cfg),
-            cancel: Arc::new(Mutex::new(None)),
-            streaming: Arc::new(AtomicBool::new(false)),
+            cancel: Arc::new(Mutex::new(HashMap::new())),
+            active_sessions: Arc::new(Mutex::new(HashSet::new())),
             models,
             hotkey_error: Arc::new(Mutex::new(None)),
             pending_approvals: Arc::new(Mutex::new(HashMap::new())),
@@ -78,11 +80,19 @@ impl AppState {
             .describe();
         let models = self.models.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let api_key = str_of(&cfg, "apiKey");
+        let active_sessions: Vec<String> = self
+            .active_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .cloned()
+            .collect();
         Bootstrap {
             config: sanitize(&cfg),
             health,
             models,
-            streaming: self.streaming.load(Ordering::Relaxed),
+            streaming: !active_sessions.is_empty(),
+            active_sessions,
             hotkey_error: self
                 .hotkey_error
                 .lock()
@@ -100,6 +110,7 @@ pub struct Bootstrap {
     pub health: String,
     pub models: Vec<String>,
     pub streaming: bool,
+    pub active_sessions: Vec<String>,
     pub hotkey_error: Option<String>,
     pub api_key_set: bool,
 }
@@ -668,15 +679,15 @@ pub fn save_workspace_state(
 }
 
 #[tauri::command]
-pub fn stop_chat(state: State<'_, AppState>) -> Result<(), String> {
-    cancel_current(&state);
+pub fn stop_chat(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
+    cancel_current(&state, &session_id);
     Ok(())
 }
 
-/// 前端启动或遇到「正在生成中」残留时复位流式状态。
+/// 前端启动或遇到「正在生成中」残留时复位指定会话的流式状态。
 #[tauri::command]
-pub fn reset_streaming(state: State<'_, AppState>) -> Result<(), String> {
-    cancel_current(&state);
+pub fn reset_streaming(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
+    cancel_current(&state, &session_id);
     Ok(())
 }
 
@@ -726,26 +737,41 @@ fn mcp_disabled_for(state: &AppState, cfg: &Value) -> HashSet<String> {
     disabled
 }
 
-fn cancel_current(state: &AppState) {
-    if let Some(c) = state.cancel.lock().unwrap_or_else(|e| e.into_inner()).take() {
+fn cancel_current(state: &AppState, sid: &str) {
+    if let Some(c) = state
+        .cancel
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(sid)
+    {
         c.store(true, Ordering::Relaxed);
     }
     state
         .wake_waiters
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .clear();
-    state.streaming.store(false, Ordering::Release);
+        .retain(|_, (owner, _)| owner != sid);
+    state
+        .active_sessions
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(sid);
+}
+
+/// 读取指定会话的权威 Agent 状态快照，用于切换会话时前端投影。
+#[tauri::command]
+pub fn agent_state_get(session_id: String) -> Result<crate::core::agent_state::AgentSessionState, String> {
+    Ok(agent_state::load(&session_id, "task"))
 }
 
 /// 用户主动结束当前目标：清除 active 状态，下一轮目标请求会设定新目标。
 #[tauri::command]
 pub fn goal_clear(app: AppHandle, session_id: String) -> Result<(), String> {
-    let mut goal = crate::core::goal::load();
+    let mut goal = crate::core::goal::load_for(&session_id);
     if !goal.objective.is_empty() {
         goal.phase = "cancelled".into();
         goal.updated_at = crate::core::memory::now_secs();
-        crate::core::goal::save(&goal)?;
+        crate::core::goal::save_for(&session_id, &goal)?;
     }
     let mut state = agent_state::load(&session_id, "goal");
     state.goal = goal;
@@ -768,7 +794,7 @@ pub fn wake_task(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "异步任务已完成，请继续执行".into());
-    if let Some(tx) = state
+    if let Some((_, tx)) = state
         .wake_waiters
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -794,17 +820,18 @@ pub async fn send_chat(
     messages: Vec<UiChatMessage>,
     attachments: Vec<PasteAttachment>,
 ) -> Result<(), String> {
-    // 原子占位，避免并发请求同时进入；任何失败路径都要释放占位
-    if state
-        .streaming
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
+    // 按会话占位：同一会话串行，不同会话可并行；任何失败路径都要释放本会话占位
     {
-        return Err("正在生成中".into());
+        let mut active = state
+            .active_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !active.insert(session_id.clone()) {
+            return Err("当前会话正在生成中".into());
+        }
     }
-    let release_on_error = || {
-        cancel_current(&state);
-    };
+    let release_session = session_id.clone();
+    let release_on_error = || cancel_current(&state, &release_session);
     let goal_mode = mode == "goal";
     let (base, api_key, model, user_system, agent_on, full_access, goal_rounds, agent_use_skills, agent_use_mcp, cfg_snapshot, memory_on, memory_auto, memory_max) = {
         let cfg = state.cfg.lock().unwrap_or_else(|e| e.into_inner());
@@ -869,15 +896,15 @@ pub async fn send_chat(
         .map(|m| m.text.clone())
         .unwrap_or_default();
     if goal_mode {
-        let mut goal = crate::core::goal::load();
+        let mut goal = crate::core::goal::load_for(&session_id);
         if goal.phase == "paused" && !goal.objective.trim().is_empty() {
             // 用户在目标模式主动发消息视为显式恢复上次目标
             goal.phase = "active".into();
             goal.updated_at = crate::core::memory::now_secs();
-            let _ = crate::core::goal::save(&goal);
+            let _ = crate::core::goal::save_for(&session_id, &goal);
         } else if !goal.is_active() {
             goal = crate::core::goal::GoalState::start(&last_user_text, goal_rounds);
-            let _ = crate::core::goal::save(&goal);
+            let _ = crate::core::goal::save_for(&session_id, &goal);
         }
         system_text.push_str(&format!(
             "\n当前持久目标：{}（第 {}/{} 轮；只有证据充分时调用 goal_update complete，目标完成前不得交付）",
@@ -927,8 +954,11 @@ pub async fn send_chat(
 
     let cancel = Arc::new(AtomicBool::new(false));
     let cancel_slot = Arc::clone(&state.cancel);
-    *cancel_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&cancel));
-    let streaming = Arc::clone(&state.streaming);
+    cancel_slot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(session_id.clone(), Arc::clone(&cancel));
+    let active_sessions = Arc::clone(&state.active_sessions);
     let approvals = Arc::clone(&state.pending_approvals);
     let wake_waiters = Arc::clone(&state.wake_waiters);
     let sent_at = Instant::now();
@@ -1030,18 +1060,21 @@ pub async fn send_chat(
         let _ = app.emit(
             "chat-done",
             DonePayload {
-                session_id: sid,
+                session_id: sid.clone(),
                 task_id: tid,
                 ok,
                 text,
                 elapsed_ms: sent_at.elapsed().as_millis() as u64,
             },
         );
-        // 仅当槽位里仍是本任务时才释放占位，避免误清后续任务
+        // 仅当本会话的槽位里仍是本任务时才释放占位，避免误清并行会话或后续任务
         let mut slot = cancel_slot.lock().unwrap_or_else(|e| e.into_inner());
-        if slot.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
-            *slot = None;
-            streaming.store(false, Ordering::Release);
+        if slot.get(&sid).is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
+            slot.remove(&sid);
+            active_sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&sid);
         }
     });
     Ok(())
@@ -1060,7 +1093,7 @@ async fn run_agent_loop<F, G>(
     workspace_dirs: Vec<String>,
     full_access: bool,
     approvals: Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>,
-    wake_waiters: Arc<Mutex<HashMap<String, oneshot::Sender<String>>>>,
+    wake_waiters: WakeWaiters,
     callbacks: &mut ChatCallbacks<F, G>,
     cancel: Arc<AtomicBool>,
     idle: Duration,
@@ -1108,7 +1141,7 @@ where
         let mut goal_terminal = false;
         let mut goal_tools = tools::all_definitions(agent_use_skills, &mcp_defs);
         if goal_mode {
-            let mut g = crate::core::goal::load();
+            let mut g = crate::core::goal::load_for(sid);
             agent.goal = g.clone();
             match g.phase.as_str() {
                 "complete" | "blocked" => {
@@ -1123,7 +1156,7 @@ where
                             && m["content"].as_str().is_some_and(|s| s.starts_with("<goal_round>")))
                     });
                     let round = g.admit_round();
-                    let _ = crate::core::goal::save(&g);
+                    let _ = crate::core::goal::save_for(sid, &g);
                     messages.push(json!({ "role": "user", "content": goal_round_text(&g, round) }));
                 }
             }
@@ -1191,7 +1224,7 @@ where
         ));
         if calls.is_empty() {
             let todo = crate::core::todo::load_for(sid);
-            let goal = crate::core::goal::load();
+            let goal = crate::core::goal::load_for(sid);
             let (next_agent, effects) = agent_state::transition(
                 agent.clone(),
                 StateEvent::FinalReply {
@@ -1417,9 +1450,9 @@ where
             }
         }
         if goal_mode {
-            let mut g = crate::core::goal::load();
+            let mut g = crate::core::goal::load_for(sid);
             g.note_progress();
-            let _ = crate::core::goal::save(&g);
+            let _ = crate::core::goal::save_for(sid, &g);
         }
         // 工具回执只提供清单快照，绝不代替模型把步骤标为 completed：
         // 完成度由模型显式维护，宿主只在最终答复处做「未完成自动推进下一步」判定
@@ -1433,7 +1466,7 @@ where
             agent.clone(),
             StateEvent::ToolRound {
                 todos: crate::core::todo::load_for(sid),
-                goal: crate::core::goal::load(),
+                goal: crate::core::goal::load_for(sid),
                 fp,
             },
         );
@@ -1496,7 +1529,7 @@ async fn await_wake(
     sid: &str,
     tid: &str,
     args: &Value,
-    wake_waiters: &Arc<Mutex<HashMap<String, oneshot::Sender<String>>>>,
+    wake_waiters: &WakeWaiters,
     cancel: &Arc<AtomicBool>,
 ) -> (bool, String) {
     let reason = args.get("reason").and_then(|v| v.as_str()).unwrap_or("异步任务");
@@ -1517,7 +1550,7 @@ async fn await_wake(
     wake_waiters
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .insert(tid.to_string(), tx);
+        .insert(tid.to_string(), (sid.to_string(), tx));
     let deadline = Instant::now() + Duration::from_secs(timeout_sec);
     let outcome = loop {
         if cancel.load(Ordering::Relaxed) {

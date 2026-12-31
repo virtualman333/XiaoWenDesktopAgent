@@ -754,6 +754,24 @@ pub async fn execute_any(
     skill_ctx: &crate::core::skill::SkillContext,
     mcp: &crate::core::mcp::McpManager,
 ) -> Result<String, String> {
+    if name == "goal_update" {
+        let mut goal = crate::core::goal::load_for(session_id);
+        match args.get("action").and_then(|v| v.as_str()).unwrap_or("") {
+            "status" => return Ok(serde_json::to_string_pretty(&goal).unwrap_or_default()),
+            "complete" => {
+                goal.complete();
+                crate::core::goal::save_for(session_id, &goal)?;
+                return Ok("目标已标记完成".into());
+            }
+            "blocked" => {
+                let reason = args.get("reason").and_then(|v| v.as_str()).unwrap_or("").trim();
+                goal.report_blocked(reason)?;
+                crate::core::goal::save_for(session_id, &goal)?;
+                return Ok("已记录阻塞条件".into());
+            }
+            other => return Err(format!("未知 goal_update action：{other}")),
+        }
+    }
     if name == "todo_write" || name == "todo_read" {
         let mut state = crate::core::todo::load_for(session_id);
         if name == "todo_write" {

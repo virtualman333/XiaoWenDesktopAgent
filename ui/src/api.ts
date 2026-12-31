@@ -41,6 +41,8 @@ export const api = {
   scheduleDelete: (id: string) => invoke<ScheduleData>('schedule_delete', { id }),
   wakeTask: (taskId: string, result?: string) =>
     invoke<string>('wake_task', { taskId, result }),
+  agentStateGet: (sessionId: string) =>
+    invoke<AgentSessionState>('agent_state_get', { sessionId }),
   goalClear: (sessionId: string) => invoke<void>('goal_clear', { sessionId }),
   skillList: (workspaceDirs: string[]) =>
     invoke<SkillEntry[]>('skill_list', { workspaceDirs }),
@@ -99,8 +101,8 @@ export const api = {
     invoke<void>('append_chat_history', { entry }),
   approveTool: (taskId: string, callId: string, approve: boolean) =>
     invoke<void>('approve_tool', { taskId, callId, approve }),
-  stopChat: () => invoke<void>('stop_chat'),
-  resetStreaming: () => invoke<void>('reset_streaming'),
+  stopChat: (sessionId: string) => invoke<void>('stop_chat', { sessionId }),
+  resetStreaming: (sessionId: string) => invoke<void>('reset_streaming', { sessionId }),
   sendChat: (
     sessionId: string,
     taskId: string,

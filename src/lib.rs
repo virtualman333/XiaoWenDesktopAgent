@@ -87,6 +87,7 @@ pub fn run() -> Result<(), String> {
             commands::schedule_toggle,
             commands::schedule_delete,
             commands::wake_task,
+            commands::agent_state_get,
             commands::goal_clear,
             commands::skill_list,
             commands::mcp_status,

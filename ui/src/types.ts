@@ -12,6 +12,7 @@ export interface Bootstrap {
   health: string
   models: string[]
   streaming: boolean
+  activeSessions?: string[]
   hotkeyError: string | null
   apiKeySet: boolean
 }
