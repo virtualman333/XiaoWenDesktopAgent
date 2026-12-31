@@ -369,15 +369,21 @@ pub fn schedule_list() -> crate::core::schedule::ScheduleData {
 }
 
 #[tauri::command]
-pub fn schedule_create(patch: Value) -> Result<crate::core::schedule::ScheduleData, String> {
+pub fn schedule_create(
+    app: AppHandle,
+    patch: Value,
+) -> Result<crate::core::schedule::ScheduleData, String> {
     let mut args = patch;
     args["action"] = Value::String("create".into());
     crate::core::schedule::apply_action(&args)?;
-    Ok(crate::core::schedule::load())
+    let data = crate::core::schedule::load();
+    let _ = app.emit("schedule-updated", &data);
+    Ok(data)
 }
 
 #[tauri::command]
 pub fn schedule_toggle(
+    app: AppHandle,
     id: String,
     enabled: Option<bool>,
 ) -> Result<crate::core::schedule::ScheduleData, String> {
@@ -386,13 +392,20 @@ pub fn schedule_toggle(
         args["enabled"] = Value::Bool(v);
     }
     crate::core::schedule::apply_action(&args)?;
-    Ok(crate::core::schedule::load())
+    let data = crate::core::schedule::load();
+    let _ = app.emit("schedule-updated", &data);
+    Ok(data)
 }
 
 #[tauri::command]
-pub fn schedule_delete(id: String) -> Result<crate::core::schedule::ScheduleData, String> {
+pub fn schedule_delete(
+    app: AppHandle,
+    id: String,
+) -> Result<crate::core::schedule::ScheduleData, String> {
     crate::core::schedule::apply_action(&json!({ "action": "cancel", "id": id }))?;
-    Ok(crate::core::schedule::load())
+    let data = crate::core::schedule::load();
+    let _ = app.emit("schedule-updated", &data);
+    Ok(data)
 }
 
 // ---- 技能与 MCP ----
@@ -1390,6 +1403,9 @@ where
                 },
             );
             messages.push(json!({ "role": "tool", "tool_call_id": call.id, "content": preview }));
+            if call.name == "schedule_task" && ok {
+                let _ = app.emit("schedule-updated", crate::core::schedule::load());
+            }
         }
         if goal_mode {
             let mut g = crate::core::goal::load();
